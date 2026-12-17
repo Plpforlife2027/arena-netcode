@@ -18,6 +18,9 @@ public sealed class ClientTests : IDisposable
     private readonly List<ArenaClient> _clients = [];
     private readonly Dictionary<ArenaClient, InputFlags> _held = [];
 
+    // Tick the server at its real rate, like Program.cs does, so timing matches the real game.
+    private readonly FixedTicker _ticker = new(GameConstants.TickDelta);
+
     public ClientTests()
     {
         _server = new GameServer(new World(), _transport);
@@ -53,7 +56,7 @@ public sealed class ClientTests : IDisposable
             last = now;
 
             _transport.Poll();
-            _server.Update(1);
+            _server.Update(_ticker.Advance(dt));
             foreach (var client in _clients)
                 client.Update(dt, _held[client]);
 
@@ -136,6 +139,47 @@ public sealed class ClientTests : IDisposable
 
         RunUntil(() => !b.Players.ContainsKey(idA), "B removes A");
         Assert.Contains(idA, removed);
+    }
+
+    [Fact]
+    public void OtherPlayer_MovesSmoothly_OnOurScreen()
+    {
+        var mover = ConnectAndJoin();
+        var watcher = ConnectAndJoin();
+        int moverId = mover.LocalPlayerId!.Value;
+        RunUntil(() => watcher.SmoothedPlayers.ContainsKey(moverId), "watcher draws the mover");
+
+        _held[mover] = InputFlags.Right;
+        float startX = watcher.SmoothedPlayers[moverId].X;
+        RunUntil(() => watcher.SmoothedPlayers[moverId].X > startX + 0.5f, "mover starts moving");
+
+        // Record what the watcher would draw each frame for a while.
+        var clock = Stopwatch.StartNew();
+        var last = clock.Elapsed;
+        float lastX = watcher.SmoothedPlayers[moverId].X;
+        int frames = 0, stillFrames = 0;
+        float worstOverspeed = 0f;
+        RunUntil(() =>
+        {
+            var now = clock.Elapsed;
+            float dt = (float)(now - last).TotalSeconds;
+            last = now;
+
+            float x = watcher.SmoothedPlayers[moverId].X;
+            float step = x - lastX;
+            lastX = x;
+            frames++;
+
+            if (step == 0f) stillFrames++;
+            // Smoothed movement should never be faster than real speed (+10% catch-up, + timing slack).
+            worstOverspeed = Math.Max(worstOverspeed, step - dt * GameConstants.MoveSpeed * 1.25f);
+
+            return clock.Elapsed > TimeSpan.FromSeconds(0.5) || x > 8f;
+        }, "half a second of movement");
+
+        Assert.True(frames > 10, $"only {frames} frames");
+        Assert.True(stillFrames <= frames / 10, $"{stillFrames} of {frames} frames didn't move");
+        Assert.True(worstOverspeed < 0.02f, $"jumped {worstOverspeed:F3} units further than real speed allows");
     }
 
     [Fact]

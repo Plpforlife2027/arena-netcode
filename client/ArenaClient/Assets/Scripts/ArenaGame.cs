@@ -13,9 +13,11 @@ using UnityEngine.InputSystem;
 ///
 /// Command-line options for a built copy (handy for testing):
 ///   -server 127.0.0.1:9050   which server to join
-///   -autoMove right          hold a direction without a keyboard (up/down/left/right)
+///   -autoMove right          hold a direction without a keyboard (up/down/left/right),
+///                            or "patrol" to bounce between the side walls
 ///   -quitAfter 10            close after this many seconds
 ///   -screenshot shot.png     save a screenshot one second before quitting
+///   -smoothing off           draw raw server positions (to compare); toggle in game with T
 /// </summary>
 public sealed class ArenaGame : MonoBehaviour
 {
@@ -23,8 +25,12 @@ public sealed class ArenaGame : MonoBehaviour
     [SerializeField] private int serverPort = 9050;
 
     private readonly Dictionary<int, PlayerView> _views = new Dictionary<int, PlayerView>();
+    private readonly List<int> _gone = new List<int>();
+    private readonly MotionStats _motion = new MotionStats();
     private ArenaClient _client;
+    private bool _smoothing = true;
     private InputFlags _autoMove;
+    private bool _patrol;
     private float _quitAfter = -1f;
     private string _screenshotPath;
     private float _nextLog;
@@ -48,8 +54,15 @@ public sealed class ArenaGame : MonoBehaviour
                 StartClient();
         }
 
+        if (WasPressed(KeyT))
+        {
+            _smoothing = !_smoothing;
+            Debug.Log($"[Arena] smoothing {(_smoothing ? "on" : "off")}");
+        }
+
         _client.Update(Time.unscaledDeltaTime, ReadInput());
         SyncViews();
+        _motion.Record(_client);
         LogProgress();
 
         if (_screenshotPath != null && _quitAfter > 0f && Time.realtimeSinceStartup >= _quitAfter - 1f)
@@ -73,7 +86,6 @@ public sealed class ArenaGame : MonoBehaviour
         StopClient();
 
         _client = new ArenaClient();
-        _client.PlayerRemoved += RemoveView;
         _client.Connect(serverHost, serverPort);
         Debug.Log($"[Arena] connecting to {serverHost}:{serverPort}");
     }
@@ -83,7 +95,6 @@ public sealed class ArenaGame : MonoBehaviour
         if (_client == null)
             return;
 
-        _client.PlayerRemoved -= RemoveView;
         _client.Disconnect();
         _client.Dispose();
         _client = null;
@@ -93,9 +104,13 @@ public sealed class ArenaGame : MonoBehaviour
         _views.Clear();
     }
 
+    /// <summary>Makes the circles on screen match the positions we're drawing this frame.</summary>
     private void SyncViews()
     {
-        foreach (var pair in _client.Players)
+        // Smoothed positions run ~100 ms behind but glide; raw ones are current but jump 30 times a second.
+        var positions = _smoothing ? _client.SmoothedPlayers : _client.Players;
+
+        foreach (var pair in positions)
         {
             if (!_views.TryGetValue(pair.Key, out var view))
             {
@@ -103,17 +118,21 @@ public sealed class ArenaGame : MonoBehaviour
                 _views.Add(pair.Key, view);
             }
 
-            // Part 5: snap to the newest server position. Part 6 smooths this.
             view.transform.localPosition = new Vector3(pair.Value.X, pair.Value.Y, 0f);
         }
-    }
 
-    private void RemoveView(int playerId)
-    {
-        if (_views.TryGetValue(playerId, out var view))
+        // Remove anyone we're no longer drawing (left, or not yet reached in the smoothed past).
+        _gone.Clear();
+        foreach (int id in _views.Keys)
         {
-            Destroy(view.gameObject);
-            _views.Remove(playerId);
+            if (!positions.ContainsKey(id))
+                _gone.Add(id);
+        }
+
+        foreach (int id in _gone)
+        {
+            Destroy(_views[id].gameObject);
+            _views.Remove(id);
         }
     }
 
@@ -121,6 +140,14 @@ public sealed class ArenaGame : MonoBehaviour
 
     private InputFlags ReadInput()
     {
+        if (_patrol && _client.LocalPlayerId is int me && _client.Players.TryGetValue(me, out var position))
+        {
+            // Bounce between the side walls so there's always movement to watch.
+            float turnAt = GameConstants.ArenaHalfWidth - GameConstants.PlayerRadius - 0.5f;
+            if (position.X >= turnAt) _autoMove = InputFlags.Left;
+            else if (position.X <= -turnAt) _autoMove = InputFlags.Right;
+        }
+
         var input = _autoMove;
         if (IsHeld(KeyW) || IsHeld(KeyUp)) input |= InputFlags.Up;
         if (IsHeld(KeyS) || IsHeld(KeyDown)) input |= InputFlags.Down;
@@ -130,14 +157,14 @@ public sealed class ArenaGame : MonoBehaviour
     }
 
     // Works with either Unity input setting: the new Input System or the old Input Manager.
-    private const int KeyW = 0, KeyA = 1, KeyS = 2, KeyD = 3, KeyUp = 4, KeyDown = 5, KeyLeft = 6, KeyRight = 7, KeyR = 8;
+    private const int KeyW = 0, KeyA = 1, KeyS = 2, KeyD = 3, KeyUp = 4, KeyDown = 5, KeyLeft = 6, KeyRight = 7, KeyR = 8, KeyT = 9;
 
 #if ENABLE_INPUT_SYSTEM
-    private static readonly Key[] Keys = { Key.W, Key.A, Key.S, Key.D, Key.UpArrow, Key.DownArrow, Key.LeftArrow, Key.RightArrow, Key.R };
+    private static readonly Key[] Keys = { Key.W, Key.A, Key.S, Key.D, Key.UpArrow, Key.DownArrow, Key.LeftArrow, Key.RightArrow, Key.R, Key.T };
     private static bool IsHeld(int key) => Keyboard.current != null && Keyboard.current[Keys[key]].isPressed;
     private static bool WasPressed(int key) => Keyboard.current != null && Keyboard.current[Keys[key]].wasPressedThisFrame;
 #else
-    private static readonly KeyCode[] Keys = { KeyCode.W, KeyCode.A, KeyCode.S, KeyCode.D, KeyCode.UpArrow, KeyCode.DownArrow, KeyCode.LeftArrow, KeyCode.RightArrow, KeyCode.R };
+    private static readonly KeyCode[] Keys = { KeyCode.W, KeyCode.A, KeyCode.S, KeyCode.D, KeyCode.UpArrow, KeyCode.DownArrow, KeyCode.LeftArrow, KeyCode.RightArrow, KeyCode.R, KeyCode.T };
     private static bool IsHeld(int key) => Input.GetKey(Keys[key]);
     private static bool WasPressed(int key) => Input.GetKeyDown(Keys[key]);
 #endif
@@ -172,8 +199,10 @@ public sealed class ArenaGame : MonoBehaviour
                         "down" => InputFlags.Down,
                         "left" => InputFlags.Left,
                         "right" => InputFlags.Right,
+                        "patrol" => InputFlags.Right,
                         _ => InputFlags.None,
                     };
+                    _patrol = value.ToLowerInvariant() == "patrol";
                     break;
 
                 case "-quitAfter":
@@ -184,6 +213,10 @@ public sealed class ArenaGame : MonoBehaviour
 
                 case "-screenshot":
                     _screenshotPath = value;
+                    break;
+
+                case "-smoothing":
+                    _smoothing = value.ToLowerInvariant() != "off";
                     break;
             }
         }
@@ -218,7 +251,9 @@ public sealed class ArenaGame : MonoBehaviour
         if (Time.realtimeSinceStartup >= _nextLog && _client.LocalPlayerId is int me && _client.Players.TryGetValue(me, out var position))
         {
             _nextLog = Time.realtimeSinceStartup + 1f;
-            Debug.Log($"[Arena] tick {_client.LatestTick} | me ({position.X:F2}, {position.Y:F2}) | players {_client.Players.Count} | ping {_client.PingMs} ms");
+            Debug.Log($"[Arena] tick {_client.LatestTick} | me ({position.X:F2}, {position.Y:F2}) | players {_client.Players.Count} | ping {_client.PingMs} ms" +
+                      $" | smoothing {(_smoothing ? "on" : "off")}, buffer {_client.Interpolation.BufferedTicks:F1} ticks, starved frames {_client.Interpolation.StarvedFrames}");
+            Debug.Log($"[Arena] motion: {_motion.TakeSummary()}");
         }
     }
 
@@ -233,7 +268,8 @@ public sealed class ArenaGame : MonoBehaviour
         {
             ClientStatus.Connecting => $"Connecting to {serverHost}:{serverPort}...",
             ClientStatus.Joining => "Joining...",
-            ClientStatus.Joined => $"Player {_client.LocalPlayerId}  |  {_client.Players.Count} in arena  |  ping {_client.PingMs} ms  |  move: WASD or arrows",
+            ClientStatus.Joined => $"Player {_client.LocalPlayerId}  |  {_client.Players.Count} in arena  |  ping {_client.PingMs} ms  |  " +
+                                   $"smoothing {(_smoothing ? "on" : "off")} (T)  |  move: WASD or arrows",
             _ => $"{_client.DisconnectReason}  Press R to try again.",
         };
 

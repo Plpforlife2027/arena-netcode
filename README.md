@@ -4,8 +4,8 @@ A small online multiplayer arena game, built to learn and show how real-time
 game networking works: a server that decides what happens, clients that only
 send input, and code that hides network lag.
 
-> **Status:** step 1 in progress. Two Unity clients can join the server and see
-> each other move. Smoothing between server updates is next.
+> **Status:** step 1 nearly done. Unity clients join the server and see each
+> other move smoothly. Handling disconnects and fake lag is next.
 
 ![Two players in the arena; your own player has a white ring](docs/two-clients.png)
 
@@ -24,6 +24,31 @@ send input, and code that hides network lag.
 - **Shared rules.** Movement lives in `Arena.Shared`, which targets
   .NET Standard 2.1 so the Unity client can run the same code to predict its
   own movement later.
+
+## Smooth movement (interpolation)
+
+The server sends positions 30 times a second, but the screen draws far more
+often, so drawing the newest position makes other players jump. The client
+instead draws everyone **100 ms in the past**, where it already has an update
+before and after that moment, and blends between the two. Its playback clock
+runs up to 10% fast or slow to keep that 100 ms buffer, and jumps only after a
+long gap. It never guesses ahead: with no new data it holds the last position.
+
+Measured in two built clients on one PC, watching a third player move
+(about 180 frames per second):
+
+| | Frames where the other player moves | Biggest jump in one frame |
+|---|---|---|
+| Raw server positions | 16% | 0.167 units (0.333 when two updates arrive together) |
+| **With smoothing** | **100%** | **0.030 units** (5 units/s ÷ 180 fps) |
+
+Press **T** in game to switch smoothing off and see the difference. The cost is
+100 ms of extra delay. Other players' delay is hidden, but your own movement
+also lags until step 2 adds prediction.
+
+The logic lives in [`Interpolator`](src/Arena.Client/Interpolator.cs), which
+reads no clock, so tests feed it exact timings: steady updates, random jitter,
+1% clock drift, lost updates and long gaps.
 
 ## Network protocol
 
@@ -56,7 +81,7 @@ doesn't join within 5 seconds. It listens only on this PC unless started with
 | `src/Arena.Client` | Client networking: joins, sends keys 30 times a second, tracks positions. Unity uses it as a DLL |
 | `client/ArenaClient` | Unity 6.3 project. Only reads keys and draws circles where the server says |
 | `src/Arena.Server` | Console app that runs the game. `GameServer` holds the logic; `LiteNetTransport` is the only part that touches the network |
-| `tests/Arena.Tests` | 95 automated tests (xUnit), including the server and client talking over real UDP |
+| `tests/Arena.Tests` | 108 automated tests (xUnit), including the server and client talking over real UDP |
 
 ## Run it
 
@@ -76,8 +101,9 @@ project, so build once before opening it.
    **Arena → Build Windows Player** and run `Build/ArenaClient.exe`.
 3. Start a second copy to see two players. Move with WASD or the arrow keys.
 
-A built copy also accepts `-server host:port`, plus `-autoMove right`,
-`-quitAfter 8` and `-screenshot shot.png` for testing without a keyboard.
+A built copy also accepts `-server host:port` and `-smoothing off`, plus
+`-autoMove right` (or `patrol`), `-quitAfter 8` and `-screenshot shot.png` for
+testing without a keyboard. Each copy logs a smoothness report every second.
 
 ## Roadmap
 
@@ -85,7 +111,7 @@ A built copy also accepts `-server host:port`, plus `-autoMove right`,
 - [x] Server loop at a fixed 30 ticks per second
 - [x] Network messages (join, input, world update, leave)
 - [x] Unity client showing players from the server
-- [ ] Two players seeing each other move smoothly (they see each other; smoothing is next)
+- [x] Two players seeing each other move smoothly
 - [ ] Disconnects and testing with fake lag
 - [ ] Step 2: client-side prediction and combat
 - [ ] Step 3: accounts, matchmaking and leaderboard

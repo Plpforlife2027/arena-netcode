@@ -29,6 +29,8 @@ namespace Arena.Client
 
         private readonly NetManager _manager;
         private readonly Dictionary<int, Vector2> _players = new Dictionary<int, Vector2>();
+        private readonly Dictionary<int, Vector2> _smoothed = new Dictionary<int, Vector2>();
+        private Interpolator _interpolator = new Interpolator();
         private NetPeer? _server;
         private uint _inputSequence;
         private float _sendInterval = GameConstants.TickDelta;
@@ -66,8 +68,17 @@ namespace Arena.Client
         /// <summary>Server tick of the newest world update applied.</summary>
         public uint LatestTick { get; private set; }
 
-        /// <summary>Every player's position from the newest world update, by player id.</summary>
+        /// <summary>Every player's position from the newest world update, by player id. Jumps 30 times a second.</summary>
         public IReadOnlyDictionary<int, Vector2> Players => _players;
+
+        /// <summary>
+        /// Every player's position blended between updates, drawn about 100 ms
+        /// in the past. Use this for drawing. Refreshed by <see cref="Update"/>.
+        /// </summary>
+        public IReadOnlyDictionary<int, Vector2> SmoothedPlayers => _smoothed;
+
+        /// <summary>The smoothing buffer, for showing debug stats.</summary>
+        public Interpolator Interpolation => _interpolator;
 
         /// <summary>Round-trip time to the server in milliseconds, as measured by LiteNetLib.</summary>
         public int PingMs => _server?.Ping ?? 0;
@@ -94,6 +105,9 @@ namespace Arena.Client
         public void Update(float deltaSeconds, InputFlags input)
         {
             _manager.PollEvents();
+
+            _interpolator.Advance(deltaSeconds);
+            _interpolator.Sample(_smoothed);
 
             if (Status != ClientStatus.Joined || _server is null)
                 return;
@@ -152,6 +166,8 @@ namespace Arena.Client
             foreach (int id in new List<int>(_players.Keys))
                 PlayerRemoved?.Invoke(id);
             _players.Clear();
+            _interpolator.Clear();
+            _smoothed.Clear();
         }
 
         private void Handle(IMessage message)
@@ -161,6 +177,8 @@ namespace Arena.Client
                 case Welcome welcome:
                     LocalPlayerId = welcome.PlayerId;
                     _sendInterval = 1f / welcome.TickRate;
+                    if (welcome.TickRate != _interpolator.TickRate)
+                        _interpolator = new Interpolator(tickRate: welcome.TickRate);
                     Status = ClientStatus.Joined;
                     break;
 
@@ -182,6 +200,7 @@ namespace Arena.Client
                 return;
 
             LatestTick = update.Tick;
+            _interpolator.Add(update.Tick, update.Players);
 
             var present = new HashSet<int>();
             foreach (var player in update.Players)
