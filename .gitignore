@@ -480,3 +480,23 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+
+# Unity client: generated folders
+client/ArenaClient/[Ll]ibrary/
+client/ArenaClient/[Tt]emp/
+client/ArenaClient/[Ll]ogs/
+client/ArenaClient/[Uu]ser[Ss]ettings/
+client/ArenaClient/[Bb]uild/
+client/ArenaClient/*.csproj
+client/ArenaClient/*.sln
+client/ArenaClient/*.slnx
+client/ArenaClient/.vs/
+client/ArenaClient/.vscode/
+# Built from src/ by `dotnet build`; see README
+client/ArenaClient/Assets/Plugins/Arena/*.dll
+client/ArenaClient/Assets/Plugins/Arena/*.pdb
+client/*.log
+# The .NET rules above ignore *.meta and Packages/, but Unity needs both:
+# .meta files hold the IDs scenes use to find scripts, and Packages/ lists dependencies.
+!client/ArenaClient/**/*.meta
+!client/ArenaClient/Packages/*

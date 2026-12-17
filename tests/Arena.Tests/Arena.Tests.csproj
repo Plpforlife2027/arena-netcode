@@ -21,6 +21,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Arena.Shared\Arena.Shared.csproj" />
     <ProjectReference Include="..\..\src\Arena.Server\Arena.Server.csproj" />
+    <ProjectReference Include="..\..\src\Arena.Client\Arena.Client.csproj" />
   </ItemGroup>
 
 </Project>

@@ -4,8 +4,10 @@ A small online multiplayer arena game, built to learn and show how real-time
 game networking works: a server that decides what happens, clients that only
 send input, and code that hides network lag.
 
-> **Status:** step 1 in progress. Movement, the server loop and networking are
-> done and tested, including over real UDP. The Unity client is next.
+> **Status:** step 1 in progress. Two Unity clients can join the server and see
+> each other move. Smoothing between server updates is next.
+
+![Two players in the arena; your own player has a white ring](docs/two-clients.png)
 
 ## How it works
 
@@ -51,8 +53,10 @@ doesn't join within 5 seconds. It listens only on this PC unless started with
 |---|---|
 | `src/Arena.Shared` | Movement rules and constants used by both sides |
 | `src/Arena.Shared/Protocol` | Message formats and safe decoding |
+| `src/Arena.Client` | Client networking: joins, sends keys 30 times a second, tracks positions. Unity uses it as a DLL |
+| `client/ArenaClient` | Unity 6.3 project. Only reads keys and draws circles where the server says |
 | `src/Arena.Server` | Console app that runs the game. `GameServer` holds the logic; `LiteNetTransport` is the only part that touches the network |
-| `tests/Arena.Tests` | 87 automated tests (xUnit), including end-to-end tests over real UDP |
+| `tests/Arena.Tests` | 95 automated tests (xUnit), including the server and client talking over real UDP |
 
 ## Run it
 
@@ -64,13 +68,24 @@ dotnet run --project src/Arena.Server              # UDP port 9050, this PC only
 dotnet run --project src/Arena.Server -- 9050 --public  # allow other computers
 ```
 
+**Play it.** `dotnet build` also copies the client libraries into the Unity
+project, so build once before opening it.
+
+1. Start the server (above).
+2. Open `client/ArenaClient` in Unity 6.3 and press Play, or use
+   **Arena → Build Windows Player** and run `Build/ArenaClient.exe`.
+3. Start a second copy to see two players. Move with WASD or the arrow keys.
+
+A built copy also accepts `-server host:port`, plus `-autoMove right`,
+`-quitAfter 8` and `-screenshot shot.png` for testing without a keyboard.
+
 ## Roadmap
 
 - [x] Shared movement: speed, diagonals, arena walls
 - [x] Server loop at a fixed 30 ticks per second
 - [x] Network messages (join, input, world update, leave)
-- [ ] Unity client showing players from the server
-- [ ] Two players seeing each other move smoothly
+- [x] Unity client showing players from the server
+- [ ] Two players seeing each other move smoothly (they see each other; smoothing is next)
 - [ ] Disconnects and testing with fake lag
 - [ ] Step 2: client-side prediction and combat
 - [ ] Step 3: accounts, matchmaking and leaderboard

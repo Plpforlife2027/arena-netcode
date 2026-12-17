@@ -1,0 +1,36 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The client's networking, kept out of Unity so it can be tested with
+    `dotnet test`. Unity only reads keys and draws what this reports.
+    netstandard2.1 and C# 9 are what Unity 6 can load.
+  -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Put LiteNetLib.dll next to ours so all three can be copied into Unity. -->
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Arena.Shared\Arena.Shared.csproj" />
+    <PackageReference Include="LiteNetLib" Version="2.1.5" />
+  </ItemGroup>
+
+  <!-- After every build, copy the libraries into the Unity project if it exists. -->
+  <PropertyGroup>
+    <UnityPluginDir>$(MSBuildThisFileDirectory)..\..\client\ArenaClient\Assets\Plugins\Arena\</UnityPluginDir>
+  </PropertyGroup>
+
+  <Target Name="CopyToUnity" AfterTargets="Build" Condition="Exists('$(MSBuildThisFileDirectory)..\..\client\ArenaClient\Assets')">
+    <ItemGroup>
+      <UnityPlugin Include="$(OutDir)Arena.Client.dll;$(OutDir)Arena.Client.pdb;$(OutDir)Arena.Shared.dll;$(OutDir)Arena.Shared.pdb;$(OutDir)LiteNetLib.dll" />
+    </ItemGroup>
+    <Copy SourceFiles="@(UnityPlugin)" DestinationFolder="$(UnityPluginDir)" SkipUnchangedFiles="true" />
+    <Message Importance="high" Text="Copied client libraries to Unity: $(UnityPluginDir)" />
+  </Target>
+
+</Project>

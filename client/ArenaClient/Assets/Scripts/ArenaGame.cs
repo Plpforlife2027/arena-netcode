@@ -1,0 +1,242 @@
+using System.Collections.Generic;
+using Arena.Client;
+using Arena.Shared;
+using UnityEngine;
+#if ENABLE_INPUT_SYSTEM
+using UnityEngine.InputSystem;
+#endif
+
+/// <summary>
+/// The whole Unity side of the client: reads keys, hands them to
+/// <see cref="ArenaClient"/>, and draws players where the server says they are.
+/// All networking lives in the Arena.Client library, which is tested outside Unity.
+///
+/// Command-line options for a built copy (handy for testing):
+///   -server 127.0.0.1:9050   which server to join
+///   -autoMove right          hold a direction without a keyboard (up/down/left/right)
+///   -quitAfter 10            close after this many seconds
+///   -screenshot shot.png     save a screenshot one second before quitting
+/// </summary>
+public sealed class ArenaGame : MonoBehaviour
+{
+    [SerializeField] private string serverHost = "127.0.0.1";
+    [SerializeField] private int serverPort = 9050;
+
+    private readonly Dictionary<int, PlayerView> _views = new Dictionary<int, PlayerView>();
+    private ArenaClient _client;
+    private InputFlags _autoMove;
+    private float _quitAfter = -1f;
+    private string _screenshotPath;
+    private float _nextLog;
+    private ClientStatus _lastLoggedStatus = ClientStatus.NotStarted;
+    private GUIStyle _statusStyle;
+
+    private void Awake()
+    {
+        Application.runInBackground = true; // Keep playing when another window has focus.
+        ReadCommandLine();
+        SetUpCamera();
+        ArenaWalls.Create(transform);
+        StartClient();
+    }
+
+    private void Update()
+    {
+        if (_client.Status == ClientStatus.Disconnected || _client.Status == ClientStatus.Rejected)
+        {
+            if (WasPressed(KeyR))
+                StartClient();
+        }
+
+        _client.Update(Time.unscaledDeltaTime, ReadInput());
+        SyncViews();
+        LogProgress();
+
+        if (_screenshotPath != null && _quitAfter > 0f && Time.realtimeSinceStartup >= _quitAfter - 1f)
+        {
+            ScreenCapture.CaptureScreenshot(_screenshotPath);
+            Debug.Log($"[Arena] screenshot saved to {_screenshotPath}");
+            _screenshotPath = null;
+        }
+
+        if (_quitAfter > 0f && Time.realtimeSinceStartup >= _quitAfter)
+        {
+            Debug.Log("[Arena] quitAfter reached, closing.");
+            Application.Quit();
+        }
+    }
+
+    private void OnDestroy() => StopClient();
+
+    private void StartClient()
+    {
+        StopClient();
+
+        _client = new ArenaClient();
+        _client.PlayerRemoved += RemoveView;
+        _client.Connect(serverHost, serverPort);
+        Debug.Log($"[Arena] connecting to {serverHost}:{serverPort}");
+    }
+
+    private void StopClient()
+    {
+        if (_client == null)
+            return;
+
+        _client.PlayerRemoved -= RemoveView;
+        _client.Disconnect();
+        _client.Dispose();
+        _client = null;
+
+        foreach (var view in _views.Values)
+            Destroy(view.gameObject);
+        _views.Clear();
+    }
+
+    private void SyncViews()
+    {
+        foreach (var pair in _client.Players)
+        {
+            if (!_views.TryGetValue(pair.Key, out var view))
+            {
+                view = PlayerView.Create(pair.Key, pair.Key == _client.LocalPlayerId, transform);
+                _views.Add(pair.Key, view);
+            }
+
+            // Part 5: snap to the newest server position. Part 6 smooths this.
+            view.transform.localPosition = new Vector3(pair.Value.X, pair.Value.Y, 0f);
+        }
+    }
+
+    private void RemoveView(int playerId)
+    {
+        if (_views.TryGetValue(playerId, out var view))
+        {
+            Destroy(view.gameObject);
+            _views.Remove(playerId);
+        }
+    }
+
+    // ---------- Input ----------
+
+    private InputFlags ReadInput()
+    {
+        var input = _autoMove;
+        if (IsHeld(KeyW) || IsHeld(KeyUp)) input |= InputFlags.Up;
+        if (IsHeld(KeyS) || IsHeld(KeyDown)) input |= InputFlags.Down;
+        if (IsHeld(KeyA) || IsHeld(KeyLeft)) input |= InputFlags.Left;
+        if (IsHeld(KeyD) || IsHeld(KeyRight)) input |= InputFlags.Right;
+        return input;
+    }
+
+    // Works with either Unity input setting: the new Input System or the old Input Manager.
+    private const int KeyW = 0, KeyA = 1, KeyS = 2, KeyD = 3, KeyUp = 4, KeyDown = 5, KeyLeft = 6, KeyRight = 7, KeyR = 8;
+
+#if ENABLE_INPUT_SYSTEM
+    private static readonly Key[] Keys = { Key.W, Key.A, Key.S, Key.D, Key.UpArrow, Key.DownArrow, Key.LeftArrow, Key.RightArrow, Key.R };
+    private static bool IsHeld(int key) => Keyboard.current != null && Keyboard.current[Keys[key]].isPressed;
+    private static bool WasPressed(int key) => Keyboard.current != null && Keyboard.current[Keys[key]].wasPressedThisFrame;
+#else
+    private static readonly KeyCode[] Keys = { KeyCode.W, KeyCode.A, KeyCode.S, KeyCode.D, KeyCode.UpArrow, KeyCode.DownArrow, KeyCode.LeftArrow, KeyCode.RightArrow, KeyCode.R };
+    private static bool IsHeld(int key) => Input.GetKey(Keys[key]);
+    private static bool WasPressed(int key) => Input.GetKeyDown(Keys[key]);
+#endif
+
+    // ---------- Setup ----------
+
+    private void ReadCommandLine()
+    {
+        string[] args = System.Environment.GetCommandLineArgs();
+        for (int i = 0; i < args.Length - 1; i++)
+        {
+            string value = args[i + 1];
+            switch (args[i])
+            {
+                case "-server":
+                    int colon = value.LastIndexOf(':');
+                    if (colon > 0 && int.TryParse(value.Substring(colon + 1), out int port))
+                    {
+                        serverHost = value.Substring(0, colon);
+                        serverPort = port;
+                    }
+                    else
+                    {
+                        serverHost = value;
+                    }
+                    break;
+
+                case "-autoMove":
+                    _autoMove = value.ToLowerInvariant() switch
+                    {
+                        "up" => InputFlags.Up,
+                        "down" => InputFlags.Down,
+                        "left" => InputFlags.Left,
+                        "right" => InputFlags.Right,
+                        _ => InputFlags.None,
+                    };
+                    break;
+
+                case "-quitAfter":
+                    if (float.TryParse(value, System.Globalization.NumberStyles.Float,
+                            System.Globalization.CultureInfo.InvariantCulture, out float seconds))
+                        _quitAfter = seconds;
+                    break;
+
+                case "-screenshot":
+                    _screenshotPath = value;
+                    break;
+            }
+        }
+    }
+
+    private static void SetUpCamera()
+    {
+        var camera = Camera.main;
+        if (camera == null)
+            return;
+
+        camera.orthographic = true;
+        // Fit the arena's height plus a margin; wide windows show extra space at the sides.
+        camera.orthographicSize = GameConstants.ArenaHalfHeight + 1f;
+        camera.transform.position = new Vector3(0f, 0f, -10f);
+        camera.clearFlags = CameraClearFlags.SolidColor;
+        camera.backgroundColor = new Color(0.07f, 0.07f, 0.1f);
+    }
+
+    // ---------- Status ----------
+
+    private void LogProgress()
+    {
+        if (_client.Status != _lastLoggedStatus)
+        {
+            _lastLoggedStatus = _client.Status;
+            Debug.Log($"[Arena] status: {_client.Status}" +
+                      (_client.LocalPlayerId is int id ? $" as player {id}" : "") +
+                      (_client.DisconnectReason != null ? $" ({_client.DisconnectReason})" : ""));
+        }
+
+        if (Time.realtimeSinceStartup >= _nextLog && _client.LocalPlayerId is int me && _client.Players.TryGetValue(me, out var position))
+        {
+            _nextLog = Time.realtimeSinceStartup + 1f;
+            Debug.Log($"[Arena] tick {_client.LatestTick} | me ({position.X:F2}, {position.Y:F2}) | players {_client.Players.Count} | ping {_client.PingMs} ms");
+        }
+    }
+
+    private void OnGUI()
+    {
+        if (_client == null)
+            return;
+
+        _statusStyle ??= new GUIStyle(GUI.skin.label) { fontSize = 18, normal = { textColor = Color.white } };
+
+        string text = _client.Status switch
+        {
+            ClientStatus.Connecting => $"Connecting to {serverHost}:{serverPort}...",
+            ClientStatus.Joining => "Joining...",
+            ClientStatus.Joined => $"Player {_client.LocalPlayerId}  |  {_client.Players.Count} in arena  |  ping {_client.PingMs} ms  |  move: WASD or arrows",
+            _ => $"{_client.DisconnectReason}  Press R to try again.",
+        };
+
+        GUI.Label(new Rect(16, 12, Screen.width - 32, 30), text, _statusStyle);
+    }
+}
