@@ -9,6 +9,7 @@ namespace Arena.Tests;
 /// <summary>
 /// Tests the client library the Unity game uses, against the real server over UDP on this PC.
 /// </summary>
+[Collection(RealNetworkCollection.Name)]
 public sealed class ClientTests : IDisposable
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);

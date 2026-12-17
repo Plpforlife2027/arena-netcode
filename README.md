@@ -4,8 +4,9 @@ A small online multiplayer arena game, built to learn and show how real-time
 game networking works: a server that decides what happens, clients that only
 send input, and code that hides network lag.
 
-> **Status:** step 1 nearly done. Unity clients join the server and see each
-> other move smoothly. Handling disconnects and fake lag is next.
+> **Status:** step 1 done. Unity clients join the server, see each other move
+> smoothly, and stay playable on a laggy, lossy connection. Next: client-side
+> prediction, so your own movement responds instantly.
 
 ![Two players in the arena; your own player has a white ring](docs/two-clients.png)
 
@@ -50,6 +51,43 @@ The logic lives in [`Interpolator`](src/Arena.Client/Interpolator.cs), which
 reads no clock, so tests feed it exact timings: steady updates, random jitter,
 1% clock drift, lost updates and long gaps.
 
+## Bad connections and disconnects
+
+Everything here runs on one PC, where packets arrive in under a millisecond.
+To test like a real internet connection, [`Arena.LagProxy`](src/Arena.LagProxy/UdpLagProxy.cs)
+sits between clients and the server and delays, jitters and drops real UDP
+packets in both directions. (LiteNetLib has a built-in simulator, but it only
+works in debug builds of the library, and the NuGet package is a release build.)
+
+```powershell
+dotnet run --project src/Arena.LagProxy -- --ping 100 --jitter 10 --loss 5
+# then start clients with: -server 127.0.0.1:9051
+```
+
+Results with **100 ms ping, ±10 ms jitter and 5% packet loss each way**, from
+automated tests and three real Unity windows:
+
+| What | Result |
+|---|---|
+| Other players' movement | Moved in 97–100% of frames; the 100 ms buffer never ran dry |
+| Player speed with 5% of inputs lost | 5.00 units/s, unchanged (the server keeps using the last keys heard) |
+| Key press to your own player moving on screen | 269 ms (ping + 100 ms smoothing + up to two 33 ms waits) |
+| Closing a game window | Removed from the server and other screens at once |
+| Crash or pulled cable (process killed) | Removed after the 5-second timeout |
+
+Playable, but 269 ms from key press to movement feels sluggish. Step 2's
+prediction removes most of that for your own player.
+
+Two things the measurements showed:
+
+- **Timer precision matters.** On Windows a normal wait can oversleep by up to
+  15 ms, so the proxy first added ~115 ms instead of 100. It now uses a
+  high-resolution waitable timer and stays within about a millisecond.
+- **The ping display spikes after loss.** With 5% loss, LiteNetLib's round-trip
+  estimate jumps to ~400 ms whenever one of its ping packets is lost, then takes
+  about 10 seconds to settle. The real delay doesn't change, which a
+  comparison run with no loss and a crashing client confirmed.
+
 ## Network protocol
 
 UDP via [LiteNetLib](https://github.com/RevenantX/LiteNetLib). Messages are
@@ -81,7 +119,8 @@ doesn't join within 5 seconds. It listens only on this PC unless started with
 | `src/Arena.Client` | Client networking: joins, sends keys 30 times a second, tracks positions. Unity uses it as a DLL |
 | `client/ArenaClient` | Unity 6.3 project. Only reads keys and draws circles where the server says |
 | `src/Arena.Server` | Console app that runs the game. `GameServer` holds the logic; `LiteNetTransport` is the only part that touches the network |
-| `tests/Arena.Tests` | 108 automated tests (xUnit), including the server and client talking over real UDP |
+| `src/Arena.LagProxy` | Tool that adds ping, jitter and packet loss between clients and the server |
+| `tests/Arena.Tests` | 121 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy. Real-network tests run one at a time so their timings stay accurate |
 
 ## Run it
 
@@ -112,7 +151,7 @@ testing without a keyboard. Each copy logs a smoothness report every second.
 - [x] Network messages (join, input, world update, leave)
 - [x] Unity client showing players from the server
 - [x] Two players seeing each other move smoothly
-- [ ] Disconnects and testing with fake lag
+- [x] Disconnects and testing with fake lag
 - [ ] Step 2: client-side prediction and combat
 - [ ] Step 3: accounts, matchmaking and leaderboard
 - [ ] Step 4: deploy and load test

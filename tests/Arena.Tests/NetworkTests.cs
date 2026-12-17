@@ -48,6 +48,9 @@ internal sealed class TestClient : IDisposable
 
     public void Leave() => _manager.DisconnectAll();
 
+    /// <summary>Vanishes without telling the server, like a crash or a pulled cable.</summary>
+    public void Crash() => _manager.Stop(sendDisconnectMessages: false);
+
     public IEnumerable<T> All<T>() => Received.OfType<T>();
 
     public void Dispose() => _manager.Stop();
@@ -58,6 +61,7 @@ internal sealed class TestClient : IDisposable
 /// LiteNetLib, nothing faked. Slower than the other tests, but they prove
 /// the pieces work together.
 /// </summary>
+[Collection(RealNetworkCollection.Name)]
 public sealed class NetworkTests : IDisposable
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
@@ -81,10 +85,10 @@ public sealed class NetworkTests : IDisposable
     }
 
     /// <summary>Runs server and clients together until the condition holds or time runs out.</summary>
-    private void RunUntil(Func<bool> condition, string what)
+    private void RunUntil(Func<bool> condition, string what, TimeSpan? timeout = null)
     {
         var clock = Stopwatch.StartNew();
-        while (clock.Elapsed < Timeout)
+        while (clock.Elapsed < (timeout ?? Timeout))
         {
             _transport.Poll();
             _server.Update(1);
@@ -153,6 +157,23 @@ public sealed class NetworkTests : IDisposable
         a.Leave();
 
         RunUntil(() => b.All<PlayerLeft>().Any(l => l.PlayerId == idA), "B told that A left");
+        Assert.DoesNotContain(_server.World.Players, p => p.Id == idA);
+    }
+
+    [Fact]
+    public void CrashedClient_IsRemovedAfterTheTimeout_AndOthersAreTold()
+    {
+        var a = ConnectAndJoin();
+        var b = ConnectAndJoin();
+        int idA = a.All<Welcome>().Single().PlayerId;
+
+        var crashedAt = Stopwatch.StartNew();
+        a.Crash(); // No goodbye: the server only notices when packets stop.
+
+        RunUntil(() => b.All<PlayerLeft>().Any(l => l.PlayerId == idA), "B told that A left", TimeSpan.FromSeconds(10));
+
+        // LiteNetTransport gives up after 5 seconds of silence.
+        Assert.InRange(crashedAt.Elapsed.TotalSeconds, 4.5, 7);
         Assert.DoesNotContain(_server.World.Players, p => p.Id == idA);
     }
 

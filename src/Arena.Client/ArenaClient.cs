@@ -80,8 +80,11 @@ namespace Arena.Client
         /// <summary>The smoothing buffer, for showing debug stats.</summary>
         public Interpolator Interpolation => _interpolator;
 
-        /// <summary>Round-trip time to the server in milliseconds, as measured by LiteNetLib.</summary>
-        public int PingMs => _server?.Ping ?? 0;
+        /// <summary>
+        /// Round-trip time to the server in milliseconds, as measured by LiteNetLib.
+        /// (LiteNetLib's own "Ping" is one-way, half of this; games usually show the round trip.)
+        /// </summary>
+        public int PingMs => _server?.RoundTripTime ?? 0;
 
         /// <summary>Raised when a player leaves, so the view can remove them.</summary>
         public event Action<int>? PlayerRemoved;
