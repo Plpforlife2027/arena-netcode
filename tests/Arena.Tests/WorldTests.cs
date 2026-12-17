@@ -35,7 +35,7 @@ public class WorldTests
         var moverStart = mover.Position;
         var idleStart = idle.Position;
 
-        world.SetInput(mover.Id, InputFlags.Up);
+        world.SetInput(mover.Id, 1, InputFlags.Up);
         world.Step();
 
         Assert.True(mover.Position.Y > moverStart.Y);
@@ -47,7 +47,7 @@ public class WorldTests
     public void UnknownPlayer_InputIsIgnored()
     {
         var world = new World();
-        Assert.False(world.SetInput(999, InputFlags.Up));
+        Assert.False(world.SetInput(999, 1, InputFlags.Up));
     }
 
     [Fact]
@@ -56,9 +56,22 @@ public class WorldTests
         var world = new World();
         var player = world.AddPlayer()!;
 
-        world.SetInput(player.Id, (InputFlags)0xF0);
+        world.SetInput(player.Id, 1, (InputFlags)0xF0);
 
         Assert.Equal(InputFlags.None, player.Input);
+    }
+
+    [Fact]
+    public void OlderOrRepeatedInput_IsIgnored()
+    {
+        var world = new World();
+        var player = world.AddPlayer()!;
+
+        Assert.True(world.SetInput(player.Id, 2, InputFlags.Up));
+        Assert.False(world.SetInput(player.Id, 2, InputFlags.Down));
+        Assert.False(world.SetInput(player.Id, 1, InputFlags.Down));
+
+        Assert.Equal(InputFlags.Up, player.Input);
     }
 
     [Fact]

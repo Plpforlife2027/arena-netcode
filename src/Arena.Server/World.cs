@@ -11,6 +11,9 @@ public sealed class Player(int id, Vector2 position)
 
     /// <summary>The most recent keys this player reported holding.</summary>
     public InputFlags Input { get; internal set; }
+
+    /// <summary>Sequence number of that input. Clients start at 1, so 0 means none yet.</summary>
+    public uint LastInputSequence { get; internal set; }
 }
 
 /// <summary>
@@ -47,14 +50,22 @@ public sealed class World
 
     public bool RemovePlayer(int id) => _players.Remove(id);
 
-    /// <summary>Records a player's input. Unknown players and unknown keys are ignored.</summary>
-    public bool SetInput(int id, InputFlags input)
+    /// <summary>
+    /// Records a player's input. Returns false, changing nothing, for an
+    /// unknown player or an input older than one already applied (UDP can
+    /// deliver packets late or out of order). Unknown key bits are dropped.
+    /// </summary>
+    public bool SetInput(int id, uint sequence, InputFlags input)
     {
         if (!_players.TryGetValue(id, out var player))
             return false;
 
+        if (sequence <= player.LastInputSequence)
+            return false;
+
         const InputFlags known = InputFlags.Up | InputFlags.Down | InputFlags.Left | InputFlags.Right;
         player.Input = input & known;
+        player.LastInputSequence = sequence;
         return true;
     }
 

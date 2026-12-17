@@ -2,8 +2,21 @@
 using Arena.Server;
 using Arena.Shared;
 
-// Step 1, parts 1-2: the server runs the game loop on its own.
-// Networking arrives in part 4; until then this proves the loop keeps time.
+// Usage: Arena.Server [port] [--public]
+// By default it listens on UDP port 9050, for connections from this PC only.
+
+int port = 9050;
+bool allowRemote = false;
+foreach (var arg in args)
+{
+    if (arg == "--public") allowRemote = true;
+    else if (int.TryParse(arg, out int p) && p is > 0 and < 65536) port = p;
+    else
+    {
+        Console.Error.WriteLine($"Unknown argument '{arg}'. Usage: Arena.Server [port] [--public]");
+        return 1;
+    }
+}
 
 using var stop = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) =>
@@ -12,28 +25,35 @@ Console.CancelKeyPress += (_, e) =>
     stop.Cancel();
 };
 
+void Log(string message) => Console.WriteLine($"{DateTime.Now:HH:mm:ss} {message}");
+
 var world = new World();
+using var transport = new LiteNetTransport();
+var server = new GameServer(world, transport, Log);
+transport.Attach(server);
+transport.Start(port, allowRemote);
+
 var ticker = new FixedTicker(GameConstants.TickDelta);
 var clock = Stopwatch.StartNew();
 var lastTime = clock.Elapsed;
 long lastReportTick = 0;
 var lastReport = clock.Elapsed;
 
-Console.WriteLine($"Arena server running at {GameConstants.TickRate} ticks per second. Press Ctrl+C to stop.");
+Log($"Arena server on UDP port {transport.Port} ({(allowRemote ? "open to the network" : "this PC only")}), " +
+    $"{GameConstants.TickRate} ticks per second. Press Ctrl+C to stop.");
 
 while (!stop.IsCancellationRequested)
 {
+    transport.Poll();
+
     var now = clock.Elapsed;
-    int steps = ticker.Advance((now - lastTime).TotalSeconds);
+    server.Update(ticker.Advance((now - lastTime).TotalSeconds));
     lastTime = now;
 
-    for (int i = 0; i < steps; i++)
-        world.Step();
-
-    if (now - lastReport >= TimeSpan.FromSeconds(5))
+    if (now - lastReport >= TimeSpan.FromSeconds(30))
     {
         double rate = (world.Tick - lastReportTick) / (now - lastReport).TotalSeconds;
-        Console.WriteLine($"tick {world.Tick,6} | {rate,5:F1} ticks/s | players {world.Players.Count} | dropped {ticker.DroppedSteps}");
+        Log($"tick {world.Tick} | {rate:F1} ticks/s | players {world.Players.Count} | dropped steps {ticker.DroppedSteps}");
         lastReportTick = world.Tick;
         lastReport = now;
     }
@@ -47,4 +67,5 @@ while (!stop.IsCancellationRequested)
     }
 }
 
-Console.WriteLine($"Server stopped after {world.Tick} ticks.");
+Log($"Server stopped after {world.Tick} ticks.");
+return 0;

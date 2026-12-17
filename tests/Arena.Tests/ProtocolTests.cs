@@ -1,0 +1,125 @@
+using System.Numerics;
+using Arena.Shared;
+using Arena.Shared.Protocol;
+
+namespace Arena.Tests;
+
+public class ProtocolTests
+{
+    public static TheoryData<IMessage> AllMessages() => new()
+    {
+        new JoinRequest(Packets.ProtocolVersion),
+        new InputMessage(42, InputFlags.Up | InputFlags.Left),
+        new Welcome(7, GameConstants.TickRate),
+        new JoinRejected(RejectReason.ServerFull),
+        new WorldUpdate(1234, [new PlayerState(1, new Vector2(-3.5f, 2.25f), 10), new PlayerState(2, Vector2.Zero, 0)]),
+        new WorldUpdate(5, []),
+        new PlayerLeft(3),
+    };
+
+    [Theory]
+    [MemberData(nameof(AllMessages))]
+    public void EveryMessage_SurvivesARoundTrip(IMessage original)
+    {
+        byte[] bytes = Packets.Encode(original);
+
+        Assert.True(Packets.TryDecode(bytes, out var decoded));
+        Assert.Equal(original.Type, decoded!.Type);
+        Assert.Equal(bytes, Packets.Encode(decoded));
+    }
+
+    [Fact]
+    public void WorldUpdate_KeepsEveryValue()
+    {
+        var original = new WorldUpdate(99, [new PlayerState(4, new Vector2(1.5f, -2f), 77)]);
+        Assert.True(Packets.TryDecode(Packets.Encode(original), out var decoded));
+
+        var update = Assert.IsType<WorldUpdate>(decoded);
+        Assert.Equal(99u, update.Tick);
+        Assert.Equal(original.Players, update.Players);
+    }
+
+    [Fact]
+    public void Messages_AreSmall()
+    {
+        Assert.Equal(6, Packets.Encode(new InputMessage(1, InputFlags.Up)).Length);
+
+        var full = new PlayerState[GameConstants.MaxPlayers];
+        for (int i = 0; i < full.Length; i++)
+            full[i] = new PlayerState(i + 1, Vector2.One, 1);
+
+        // 1 type + 4 tick + 1 count + 16 per player
+        Assert.Equal(6 + 16 * GameConstants.MaxPlayers, Packets.Encode(new WorldUpdate(1, full)).Length);
+    }
+
+    [Theory]
+    [MemberData(nameof(AllMessages))]
+    public void CutShortAtAnyLength_IsRejected(IMessage message)
+    {
+        byte[] bytes = Packets.Encode(message);
+        for (int length = 0; length < bytes.Length; length++)
+            Assert.False(Packets.TryDecode(bytes.AsSpan(0, length), out _), $"accepted first {length} bytes");
+    }
+
+    [Theory]
+    [MemberData(nameof(AllMessages))]
+    public void ExtraBytesAtTheEnd_AreRejected(IMessage message)
+    {
+        byte[] bytes = [.. Packets.Encode(message), 0];
+        Assert.False(Packets.TryDecode(bytes, out _));
+    }
+
+    [Theory]
+    [InlineData(new byte[] { 0 })]
+    [InlineData(new byte[] { 99, 1, 2 })]
+    [InlineData(new byte[] { 255 })]
+    public void UnknownType_IsRejected(byte[] bytes)
+    {
+        Assert.False(Packets.TryDecode(bytes, out _));
+    }
+
+    [Fact]
+    public void OversizedPacket_IsRejected()
+    {
+        Assert.False(Packets.TryDecode(new byte[Packets.MaxPacketSize + 1], out _));
+    }
+
+    [Theory]
+    [InlineData(float.NaN)]
+    [InlineData(float.PositiveInfinity)]
+    [InlineData(float.NegativeInfinity)]
+    public void WorldUpdate_WithBrokenNumbers_IsRejected(float bad)
+    {
+        var bytes = Packets.Encode(new WorldUpdate(1, [new PlayerState(1, new Vector2(bad, 0f), 0)]));
+        Assert.False(Packets.TryDecode(bytes, out _));
+    }
+
+    [Fact]
+    public void WorldUpdate_ClaimingTooManyPlayers_IsRejected()
+    {
+        // type, tick (4 bytes), then a player count larger than the arena allows
+        byte[] bytes = [(byte)MessageType.WorldUpdate, 1, 0, 0, 0, GameConstants.MaxPlayers + 1];
+        Assert.False(Packets.TryDecode(bytes, out _));
+    }
+
+    [Fact]
+    public void JoinRejected_WithUnknownReason_IsRejected()
+    {
+        Assert.False(Packets.TryDecode([(byte)MessageType.JoinRejected, 200], out _));
+    }
+
+    [Fact]
+    public void RandomGarbage_NeverThrows()
+    {
+        var random = new Random(12345); // Fixed seed so any failure can be reproduced.
+        for (int i = 0; i < 50_000; i++)
+        {
+            var bytes = new byte[random.Next(0, 80)];
+            random.NextBytes(bytes);
+            if (bytes.Length > 0 && random.Next(2) == 0)
+                bytes[0] = (byte)random.Next(1, 14); // Often start with a real type to reach deeper code.
+
+            Packets.TryDecode(bytes, out _); // Must return, never throw.
+        }
+    }
+}
