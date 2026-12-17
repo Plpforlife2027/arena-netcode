@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Arena.Server/Arena.Server.csproj" />
+    <Project Path="src/Arena.Shared/Arena.Shared.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Arena.Tests/Arena.Tests.csproj" />
+  </Folder>
+</Solution>
