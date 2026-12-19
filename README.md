@@ -4,9 +4,10 @@ A small online multiplayer arena game, built to learn and show how real-time
 game networking works: a server that decides what happens, clients that only
 send input, and code that hides network lag.
 
-> **Status:** step 1 done. Unity clients join the server, see each other move
-> smoothly, and stay playable on a laggy, lossy connection. Next: client-side
-> prediction, so your own movement responds instantly.
+> **Status:** step 1 done, step 2 under way. Unity clients join the server,
+> see each other move smoothly, and stay playable on a laggy, lossy connection.
+> Your own player now responds instantly thanks to client-side prediction.
+> Next: combat.
 
 ![Two players in the arena; your own player has a white ring](docs/two-clients.png)
 
@@ -23,8 +24,8 @@ send input, and code that hides network lag.
   second, whatever the machine's speed. If it stalls, it skips ahead instead of
   trying to catch up all at once.
 - **Shared rules.** Movement lives in `Arena.Shared`, which targets
-  .NET Standard 2.1 so the Unity client can run the same code to predict its
-  own movement later.
+  .NET Standard 2.1 so the Unity client runs the exact same code to predict
+  its own movement.
 
 ## Smooth movement (interpolation)
 
@@ -44,12 +45,64 @@ Measured in two built clients on one PC, watching a third player move
 | **With smoothing** | **100%** | **0.030 units** (5 units/s ÷ 180 fps) |
 
 Press **T** in game to switch smoothing off and see the difference. The cost is
-100 ms of extra delay. Other players' delay is hidden, but your own movement
-also lags until step 2 adds prediction.
+100 ms of extra delay. That's fine for other players, whose delay you can't
+see, but not for your own movement, which prediction (below) fixes.
 
 The logic lives in [`Interpolator`](src/Arena.Client/Interpolator.cs), which
 reads no clock, so tests feed it exact timings: steady updates, random jitter,
 1% clock drift, lost updates and long gaps.
+
+## Instant own movement (client-side prediction)
+
+Waiting for the server means your own player starts moving a full round trip
+plus the smoothing delay after you press a key: about 270 ms at 100 ms ping.
+So the client doesn't wait. It runs the same movement code as the server the
+moment you press a key, and draws your player there.
+
+The server still decides. Each input carries a sequence number, and every
+world update says which input the server applied last. When one arrives, the
+client takes the server's position (which is a round trip old), throws away
+the inputs it includes, and **replays the rest on top**. If the server agreed,
+that lands exactly where the player already was and nothing moves. If not, the
+client switches to the corrected position but fades the difference out over
+about 0.1 s instead of jumping.
+
+Prediction only works if the server's result can match the client's guess
+exactly, which needed two server changes:
+
+- **One input per tick.** Previously the server used whatever keys it heard
+  last, so a late packet meant one input applied for two ticks, or none. Now
+  inputs wait in a short queue and each is applied for exactly one tick. A late
+  input only changes *when* it's applied, not where the player ends up; a test
+  feeds the same 60 inputs on time and in uneven clumps and checks the final
+  positions are identical.
+- **Resending recent inputs.** Each input packet repeats the previous four
+  inputs, so a lost packet's inputs arrive 33 ms later in the next one instead
+  of being lost for good (5 extra bytes per packet).
+
+The queue also blocks a speed hack: a client sending inputs faster than 30 a
+second only fills its queue (which is capped), because the server never
+applies more inputs than ticks have passed. A test sends at double rate and
+checks the player still moves at normal speed.
+
+Results with **100 ms ping, ±10 ms jitter and 5% packet loss**, from the
+automated tests:
+
+| | Without prediction | **With prediction** |
+|---|---|---|
+| Key press to your own player moving on screen | 245–279 ms | **6–43 ms** (waiting for the next 33 ms input tick, then one frame) |
+| Corrections from the server in 5 s of zig-zagging into walls | – | **0** |
+| Biggest move of your player between two frames | – | 0.11 units (one tick is 0.167) |
+
+Press **P** in game to switch prediction off and feel the difference. The
+logic lives in [`Predictor`](src/Arena.Client/Predictor.cs), and like the
+interpolator it reads no clock, so its tests are exact.
+
+One trade-off: with jittery packets, the server sometimes ran a tick with no
+input yet, stopping the player for a tick and then catching up, which other
+players saw as a small stutter. The server now keeps one input in reserve
+when catching up. That adds 33 ms to what others see, but not to your own
+movement.
 
 ## Bad connections and disconnects
 
@@ -69,14 +122,11 @@ automated tests and three real Unity windows:
 
 | What | Result |
 |---|---|
-| Other players' movement | Moved in 97–100% of frames; the 100 ms buffer never ran dry |
-| Player speed with 5% of inputs lost | 5.00 units/s, unchanged (the server keeps using the last keys heard) |
-| Key press to your own player moving on screen | 269 ms (ping + 100 ms smoothing + up to two 33 ms waits) |
+| Other players' movement | Moved in 96–100% of frames; the 100 ms buffer never ran dry |
+| Player speed with 5% of input packets lost | 4.8–5.0 units/s over one second (lost inputs arrive in the next packet, and the server catches up) |
+| Key press to your own player moving on screen | 6–43 ms with prediction; 245–279 ms without (ping + 100 ms smoothing + up to two 33 ms waits) |
 | Closing a game window | Removed from the server and other screens at once |
 | Crash or pulled cable (process killed) | Removed after the 5-second timeout |
-
-Playable, but 269 ms from key press to movement feels sluggish. Step 2's
-prediction removes most of that for your own player.
 
 Two things the measurements showed:
 
@@ -96,7 +146,7 @@ hand-written binary, little-endian; the first byte is the message type.
 | Message | Direction | Delivery | Contents | Size |
 |---|---|---|---|---|
 | JoinRequest | client → server | reliable | protocol version | 3 B |
-| Input | client → server | unreliable | sequence number, held keys | 6 B |
+| Input | client → server | unreliable, 30/s | newest sequence number, keys held for that tick and up to 4 before it | 7–11 B |
 | Welcome | server → client | reliable | your player id, tick rate | 6 B |
 | JoinRejected | server → client | with disconnect | reason (full, wrong version) | 2 B |
 | WorldUpdate | server → client | latest only, 30/s | tick, each player's id, position, last input applied | 6 + 16 per player |
@@ -105,8 +155,9 @@ hand-written binary, little-endian; the first byte is the message type.
 **Handling bad clients.** Every packet is treated as untrusted. The decoder
 rejects anything cut short, oversized, with an unknown type, with extra bytes,
 or with NaN or infinite numbers, and never throws; a fuzz test feeds it
-50,000 random packets. Inputs that arrive late or out of order are dropped by
-sequence number. The server kicks a connection after 10 bad packets, or if it
+50,000 random packets. Inputs the server already has (resent, late or out of
+order) are skipped by sequence number, and sending too many can't speed a
+player up. The server kicks a connection after 10 bad packets, or if it
 doesn't join within 5 seconds. It listens only on this PC unless started with
 `--public`.
 
@@ -116,11 +167,11 @@ doesn't join within 5 seconds. It listens only on this PC unless started with
 |---|---|
 | `src/Arena.Shared` | Movement rules and constants used by both sides |
 | `src/Arena.Shared/Protocol` | Message formats and safe decoding |
-| `src/Arena.Client` | Client networking: joins, sends keys 30 times a second, tracks positions. Unity uses it as a DLL |
+| `src/Arena.Client` | Client networking: joins, sends keys 30 times a second, predicts your own movement, smooths everyone else's. Unity uses it as a DLL |
 | `client/ArenaClient` | Unity 6.3 project. Only reads keys and draws circles where the server says |
 | `src/Arena.Server` | Console app that runs the game. `GameServer` holds the logic; `LiteNetTransport` is the only part that touches the network |
 | `src/Arena.LagProxy` | Tool that adds ping, jitter and packet loss between clients and the server |
-| `tests/Arena.Tests` | 121 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy. Real-network tests run one at a time so their timings stay accurate |
+| `tests/Arena.Tests` | 144 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy. Real-network tests run one at a time so their timings stay accurate |
 
 ## Run it
 
@@ -140,7 +191,9 @@ project, so build once before opening it.
    **Arena → Build Windows Player** and run `Build/ArenaClient.exe`.
 3. Start a second copy to see two players. Move with WASD or the arrow keys.
 
-A built copy also accepts `-server host:port` and `-smoothing off`, plus
+In game, **P** toggles prediction and **T** toggles smoothing.
+
+A built copy also accepts `-server host:port`, `-prediction off` and `-smoothing off`, plus
 `-autoMove right` (or `patrol`), `-quitAfter 8` and `-screenshot shot.png` for
 testing without a keyboard. Each copy logs a smoothness report every second.
 
@@ -152,6 +205,7 @@ testing without a keyboard. Each copy logs a smoothness report every second.
 - [x] Unity client showing players from the server
 - [x] Two players seeing each other move smoothly
 - [x] Disconnects and testing with fake lag
-- [ ] Step 2: client-side prediction and combat
+- [x] Step 2a: client-side prediction and server reconciliation
+- [ ] Step 2b: combat (shooting, health, lag-compensated hits)
 - [ ] Step 3: accounts, matchmaking and leaderboard
 - [ ] Step 4: deploy and load test

@@ -30,6 +30,8 @@ namespace Arena.Client
         private readonly NetManager _manager;
         private readonly Dictionary<int, Vector2> _players = new Dictionary<int, Vector2>();
         private readonly Dictionary<int, Vector2> _smoothed = new Dictionary<int, Vector2>();
+        private readonly Predictor _predictor = new Predictor();
+        private readonly InputFlags[] _recentInputs = new InputFlags[InputMessage.MaxInputs];
         private Interpolator _interpolator = new Interpolator();
         private NetPeer? _server;
         private uint _inputSequence;
@@ -72,13 +74,25 @@ namespace Arena.Client
         public IReadOnlyDictionary<int, Vector2> Players => _players;
 
         /// <summary>
-        /// Every player's position blended between updates, drawn about 100 ms
-        /// in the past. Use this for drawing. Refreshed by <see cref="Update"/>.
+        /// Where to draw every player. Other players are blended between updates,
+        /// about 100 ms in the past. Our own player is predicted, so it moves the
+        /// moment a key is pressed (unless <see cref="PredictionEnabled"/> is off).
+        /// Refreshed by <see cref="Update"/>.
         /// </summary>
         public IReadOnlyDictionary<int, Vector2> SmoothedPlayers => _smoothed;
 
         /// <summary>The smoothing buffer, for showing debug stats.</summary>
         public Interpolator Interpolation => _interpolator;
+
+        /// <summary>Our own player's prediction, for showing debug stats.</summary>
+        public Predictor Prediction => _predictor;
+
+        /// <summary>
+        /// Draw our own player where we predict it is (on), or where the server
+        /// last said, smoothed like everyone else (off, a round trip behind).
+        /// Prediction keeps running either way so the two can be compared.
+        /// </summary>
+        public bool PredictionEnabled { get; set; } = true;
 
         /// <summary>
         /// Round-trip time to the server in milliseconds, as measured by LiteNetLib.
@@ -112,19 +126,37 @@ namespace Arena.Client
             _interpolator.Advance(deltaSeconds);
             _interpolator.Sample(_smoothed);
 
-            if (Status != ClientStatus.Joined || _server is null)
-                return;
+            if (Status == ClientStatus.Joined && _server != null)
+            {
+                _sinceLastSend += Math.Max(0f, deltaSeconds);
+                if (_sinceLastSend >= _sendInterval)
+                {
+                    // Don't send a burst after a hitch; one tick of input is enough.
+                    _sinceLastSend %= _sendInterval;
+                    SendInput(_server, input);
+                }
+            }
 
-            _sinceLastSend += Math.Max(0f, deltaSeconds);
-            if (_sinceLastSend < _sendInterval)
-                return;
+            _predictor.Advance(deltaSeconds);
+            if (PredictionEnabled && LocalPlayerId is int me && _predictor.HasPosition)
+                _smoothed[me] = _predictor.DrawPosition(_sinceLastSend / _sendInterval);
+        }
 
-            // Don't send a burst after a hitch; one message with the current keys is enough.
-            _sinceLastSend %= _sendInterval;
+        private void SendInput(NetPeer server, InputFlags input)
+        {
+            uint sequence = ++_inputSequence;
 
-            // Unreliable: a lost input is replaced by the next one 33 ms later,
-            // which is better than waiting for a resend.
-            _server.Send(Packets.Encode(new InputMessage(++_inputSequence, input)), DeliveryMethod.Unreliable);
+            // Move ourselves now instead of waiting for the server's answer.
+            _predictor.ApplyInput(sequence, input);
+
+            // Newest first, followed by the last few again. Sent unreliably:
+            // if this packet is lost, the next one 33 ms later carries the same
+            // inputs, which is quicker than waiting for a resend.
+            Array.Copy(_recentInputs, 0, _recentInputs, 1, _recentInputs.Length - 1);
+            _recentInputs[0] = input;
+            int count = (int)Math.Min(sequence, (uint)_recentInputs.Length);
+            var message = new InputMessage(sequence, new ArraySegment<InputFlags>(_recentInputs, 0, count));
+            server.Send(Packets.Encode(message), DeliveryMethod.Unreliable);
         }
 
         public void Disconnect() => _manager.DisconnectAll();
@@ -171,6 +203,7 @@ namespace Arena.Client
             _players.Clear();
             _interpolator.Clear();
             _smoothed.Clear();
+            _predictor.Clear();
         }
 
         private void Handle(IMessage message)
@@ -210,6 +243,9 @@ namespace Arena.Client
             {
                 _players[player.Id] = player.Position;
                 present.Add(player.Id);
+
+                if (player.Id == LocalPlayerId)
+                    _predictor.Reconcile(player.Position, player.LastInputSequence);
             }
 
             // Anyone missing from the update has gone, even if PlayerLeft was delayed.

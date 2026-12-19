@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Numerics;
 using Arena.Client;
 using Arena.LagProxy;
 using Arena.Server;
@@ -106,8 +107,9 @@ public sealed class BadNetworkTests : IDisposable
     [Fact]
     public void LostInputs_BarelySlowAPlayerDown()
     {
-        // The server keeps using the last keys it heard, so a lost input
-        // packet doesn't stop the player: the next one comes 33 ms later.
+        // Every input packet repeats the last few inputs, so a lost packet's
+        // inputs arrive 33 ms later in the next one, and the server makes up
+        // the delay.
         var client = ConnectAndJoin();
         int me = client.LocalPlayerId!.Value;
         RunUntil(() => client.Players.ContainsKey(me), "own position");
@@ -154,9 +156,10 @@ public sealed class BadNetworkTests : IDisposable
     }
 
     [Fact]
-    public void KeyPressToScreen_TakesAboutPingPlusSmoothingDelay()
+    public void WithoutPrediction_KeyPressToScreen_TakesAboutPingPlusSmoothingDelay()
     {
         var client = ConnectAndJoin();
+        client.PredictionEnabled = false;
         int me = client.LocalPlayerId!.Value;
         RunUntil(() => client.SmoothedPlayers.ContainsKey(me), "drawn");
         var settle = _clock.Elapsed + TimeSpan.FromSeconds(1);
@@ -172,6 +175,81 @@ public sealed class BadNetworkTests : IDisposable
         // 33 ms until the server's next tick, 50 ms back, then 100 ms of smoothing.
         _output.WriteLine($"key press to screen: {ms:F0} ms");
         Assert.InRange(ms, 180, 330);
+    }
+
+    [Fact]
+    public void WithPrediction_KeyPressToScreen_IsAlmostInstant()
+    {
+        var client = ConnectAndJoin();
+        int me = client.LocalPlayerId!.Value;
+        RunUntil(() => client.SmoothedPlayers.ContainsKey(me), "drawn");
+        var settle = _clock.Elapsed + TimeSpan.FromSeconds(1);
+        while (_clock.Elapsed < settle) Frame();
+
+        var samples = new List<double>();
+        for (int i = 0; i < 6; i++)
+        {
+            var flags = i % 2 == 0 ? InputFlags.Right : InputFlags.Left;
+            float startX = client.SmoothedPlayers[me].X;
+            var pressed = _clock.Elapsed;
+            _held[client] = flags;
+            RunUntil(() => Math.Abs(client.SmoothedPlayers[me].X - startX) > 0.0001f, "own player starts moving on screen");
+            samples.Add((_clock.Elapsed - pressed).TotalMilliseconds);
+
+            // Let go and wait a moment before the next press.
+            _held[client] = InputFlags.None;
+            var pause = _clock.Elapsed + TimeSpan.FromMilliseconds(300);
+            while (_clock.Elapsed < pause) Frame();
+        }
+
+        // Expected: up to 33 ms until the next input tick, then the very next
+        // frame draws the start of that step. No round trip.
+        _output.WriteLine($"key press to screen: {string.Join(", ", samples.Select(ms => $"{ms:F0}"))} ms");
+        Assert.All(samples, ms => Assert.InRange(ms, 0, 60));
+    }
+
+    [Fact]
+    public void Prediction_AgreesWithTheServer_DespiteLossAndJitter()
+    {
+        var client = ConnectAndJoin();
+        int me = client.LocalPlayerId!.Value;
+        RunUntil(() => client.Prediction.HasPosition, "first server position");
+
+        // Five seconds of changing direction, bumping into walls on the way.
+        InputFlags[] pattern =
+        [
+            InputFlags.Right, InputFlags.Right | InputFlags.Up, InputFlags.Up, InputFlags.Left,
+            InputFlags.Down | InputFlags.Left, InputFlags.None, InputFlags.Down, InputFlags.Right,
+            InputFlags.Up | InputFlags.Left, InputFlags.Right,
+        ];
+        var largestDrawJump = 0f;
+        var lastDrawn = client.SmoothedPlayers.TryGetValue(me, out var p0) ? p0 : client.Prediction.Position;
+        var deadline = _clock.Elapsed + TimeSpan.FromSeconds(5);
+        while (_clock.Elapsed < deadline)
+        {
+            int phase = (int)(_clock.Elapsed.TotalSeconds * 2) % pattern.Length;
+            _held[client] = pattern[phase];
+            Frame();
+            if (client.SmoothedPlayers.TryGetValue(me, out var drawn))
+            {
+                largestDrawJump = Math.Max(largestDrawJump, Vector2.Distance(drawn, lastDrawn));
+                lastDrawn = drawn;
+            }
+        }
+
+        // Stop and let the server catch up: it must end exactly where we think we are.
+        _held[client] = InputFlags.None;
+        var settle = _clock.Elapsed + TimeSpan.FromSeconds(1);
+        while (_clock.Elapsed < settle) Frame();
+
+        _output.WriteLine($"corrections {client.Prediction.Corrections}, largest {client.Prediction.LargestCorrection:F3}, " +
+                          $"largest frame-to-frame move on screen {largestDrawJump:F3}, " +
+                          $"server dropped {_server.World.Players.Single().InputsDropped} inputs");
+        Assert.True(client.Prediction.Corrections <= 2, $"{client.Prediction.Corrections} corrections");
+        Assert.Equal(client.Players[me], client.Prediction.Position);
+
+        // One tick of movement is 0.167; a frame should never show more than that.
+        Assert.True(largestDrawJump <= GameConstants.MoveSpeed * GameConstants.TickDelta + 0.01f, $"jumped {largestDrawJump}");
     }
 
     public void Dispose()

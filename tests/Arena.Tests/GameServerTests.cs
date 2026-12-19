@@ -115,10 +115,31 @@ public class GameServerTests
         Join(1);
         Receive(1, new InputMessage(5, InputFlags.Right));
         Receive(1, new InputMessage(4, InputFlags.Left)); // Arrived late: older than 5.
+        _server.Update(1);
 
         var player = _server.World.Players.Single();
         Assert.Equal(InputFlags.Right, player.Input);
         Assert.Equal(5u, player.LastInputSequence);
+        Assert.Equal(0, player.QueuedInputs);
+    }
+
+    [Fact]
+    public void ResentInputs_FillTheGapLeftByALostPacket()
+    {
+        Join(1);
+        Receive(1, new InputMessage(1, InputFlags.Right));
+        // The packet with input 2 was lost; the next one carries 3, 2 and 1 again.
+        Receive(1, new InputMessage(3, [InputFlags.Right, InputFlags.Up, InputFlags.Right]));
+
+        var player = _server.World.Players.Single();
+        var applied = new List<(uint, InputFlags)>();
+        for (int i = 0; i < 3; i++)
+        {
+            _server.Update(1);
+            applied.Add((player.LastInputSequence, player.Input));
+        }
+
+        Assert.Equal([(1u, InputFlags.Right), (2u, InputFlags.Up), (3u, InputFlags.Right)], applied);
     }
 
     [Fact]

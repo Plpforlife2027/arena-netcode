@@ -10,6 +10,7 @@ public class ProtocolTests
     {
         new JoinRequest(Packets.ProtocolVersion),
         new InputMessage(42, InputFlags.Up | InputFlags.Left),
+        new InputMessage(42, [InputFlags.Up, InputFlags.None, InputFlags.Left, InputFlags.Left, InputFlags.Down]),
         new Welcome(7, GameConstants.TickRate),
         new JoinRejected(RejectReason.ServerFull),
         new WorldUpdate(1234, [new PlayerState(1, new Vector2(-3.5f, 2.25f), 10), new PlayerState(2, Vector2.Zero, 0)]),
@@ -42,7 +43,9 @@ public class ProtocolTests
     [Fact]
     public void Messages_AreSmall()
     {
-        Assert.Equal(6, Packets.Encode(new InputMessage(1, InputFlags.Up)).Length);
+        // 1 type + 4 sequence + 1 count + 1 byte per input
+        Assert.Equal(7, Packets.Encode(new InputMessage(1, InputFlags.Up)).Length);
+        Assert.Equal(11, Packets.Encode(new InputMessage(9, new InputFlags[InputMessage.MaxInputs])).Length);
 
         var full = new PlayerState[GameConstants.MaxPlayers];
         for (int i = 0; i < full.Length; i++)
@@ -100,6 +103,32 @@ public class ProtocolTests
         // type, tick (4 bytes), then a player count larger than the arena allows
         byte[] bytes = [(byte)MessageType.WorldUpdate, 1, 0, 0, 0, GameConstants.MaxPlayers + 1];
         Assert.False(Packets.TryDecode(bytes, out _));
+    }
+
+    [Fact]
+    public void InputMessage_KeepsEveryInput_NewestFirst()
+    {
+        var original = new InputMessage(10, [InputFlags.Up, InputFlags.Down, InputFlags.Left]);
+        Assert.True(Packets.TryDecode(Packets.Encode(original), out var decoded));
+
+        var input = Assert.IsType<InputMessage>(decoded);
+        Assert.Equal(10u, input.Sequence);
+        Assert.Equal(InputFlags.Up, input.Input);
+        Assert.Equal(original.Inputs, input.Inputs);
+    }
+
+    [Theory]
+    [InlineData(5u, 0)] // No inputs at all.
+    [InlineData(9u, InputMessage.MaxInputs + 1)] // More than allowed.
+    [InlineData(2u, 3)] // Would include sequence 0, which doesn't exist.
+    public void InputMessage_WithABadCount_IsRejected(uint sequence, int count)
+    {
+        var bytes = new List<byte> { (byte)MessageType.Input };
+        bytes.AddRange(BitConverter.GetBytes(sequence)); // Little-endian, like the protocol.
+        bytes.Add((byte)count);
+        bytes.AddRange(new byte[count]);
+
+        Assert.False(Packets.TryDecode(bytes.ToArray(), out _));
     }
 
     [Fact]

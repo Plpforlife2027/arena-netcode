@@ -18,6 +18,7 @@ using UnityEngine.InputSystem;
 ///   -quitAfter 10            close after this many seconds
 ///   -screenshot shot.png     save a screenshot one second before quitting
 ///   -smoothing off           draw raw server positions (to compare); toggle in game with T
+///   -prediction off          draw our own player where the server says, a round trip late; toggle with P
 /// </summary>
 public sealed class ArenaGame : MonoBehaviour
 {
@@ -29,6 +30,7 @@ public sealed class ArenaGame : MonoBehaviour
     private readonly MotionStats _motion = new MotionStats();
     private ArenaClient _client;
     private bool _smoothing = true;
+    private bool _prediction = true;
     private InputFlags _autoMove;
     private bool _patrol;
     private float _quitAfter = -1f;
@@ -60,6 +62,13 @@ public sealed class ArenaGame : MonoBehaviour
             Debug.Log($"[Arena] smoothing {(_smoothing ? "on" : "off")}");
         }
 
+        if (WasPressed(KeyP))
+        {
+            _prediction = !_prediction;
+            _client.PredictionEnabled = _prediction;
+            Debug.Log($"[Arena] prediction {(_prediction ? "on" : "off")}");
+        }
+
         _client.Update(Time.unscaledDeltaTime, ReadInput());
         SyncViews();
         _motion.Record(_client);
@@ -85,7 +94,7 @@ public sealed class ArenaGame : MonoBehaviour
     {
         StopClient();
 
-        _client = new ArenaClient();
+        _client = new ArenaClient { PredictionEnabled = _prediction };
         _client.Connect(serverHost, serverPort);
         Debug.Log($"[Arena] connecting to {serverHost}:{serverPort}");
     }
@@ -157,14 +166,14 @@ public sealed class ArenaGame : MonoBehaviour
     }
 
     // Works with either Unity input setting: the new Input System or the old Input Manager.
-    private const int KeyW = 0, KeyA = 1, KeyS = 2, KeyD = 3, KeyUp = 4, KeyDown = 5, KeyLeft = 6, KeyRight = 7, KeyR = 8, KeyT = 9;
+    private const int KeyW = 0, KeyA = 1, KeyS = 2, KeyD = 3, KeyUp = 4, KeyDown = 5, KeyLeft = 6, KeyRight = 7, KeyR = 8, KeyT = 9, KeyP = 10;
 
 #if ENABLE_INPUT_SYSTEM
-    private static readonly Key[] Keys = { Key.W, Key.A, Key.S, Key.D, Key.UpArrow, Key.DownArrow, Key.LeftArrow, Key.RightArrow, Key.R, Key.T };
+    private static readonly Key[] Keys = { Key.W, Key.A, Key.S, Key.D, Key.UpArrow, Key.DownArrow, Key.LeftArrow, Key.RightArrow, Key.R, Key.T, Key.P };
     private static bool IsHeld(int key) => Keyboard.current != null && Keyboard.current[Keys[key]].isPressed;
     private static bool WasPressed(int key) => Keyboard.current != null && Keyboard.current[Keys[key]].wasPressedThisFrame;
 #else
-    private static readonly KeyCode[] Keys = { KeyCode.W, KeyCode.A, KeyCode.S, KeyCode.D, KeyCode.UpArrow, KeyCode.DownArrow, KeyCode.LeftArrow, KeyCode.RightArrow, KeyCode.R, KeyCode.T };
+    private static readonly KeyCode[] Keys = { KeyCode.W, KeyCode.A, KeyCode.S, KeyCode.D, KeyCode.UpArrow, KeyCode.DownArrow, KeyCode.LeftArrow, KeyCode.RightArrow, KeyCode.R, KeyCode.T, KeyCode.P };
     private static bool IsHeld(int key) => Input.GetKey(Keys[key]);
     private static bool WasPressed(int key) => Input.GetKeyDown(Keys[key]);
 #endif
@@ -218,6 +227,10 @@ public sealed class ArenaGame : MonoBehaviour
                 case "-smoothing":
                     _smoothing = value.ToLowerInvariant() != "off";
                     break;
+
+                case "-prediction":
+                    _prediction = value.ToLowerInvariant() != "off";
+                    break;
             }
         }
     }
@@ -252,7 +265,8 @@ public sealed class ArenaGame : MonoBehaviour
         {
             _nextLog = Time.realtimeSinceStartup + 1f;
             Debug.Log($"[Arena] tick {_client.LatestTick} | me ({position.X:F2}, {position.Y:F2}) | players {_client.Players.Count} | ping {_client.PingMs} ms" +
-                      $" | smoothing {(_smoothing ? "on" : "off")}, buffer {_client.Interpolation.BufferedTicks:F1} ticks, starved frames {_client.Interpolation.StarvedFrames}");
+                      $" | smoothing {(_smoothing ? "on" : "off")}, buffer {_client.Interpolation.BufferedTicks:F1} ticks, starved frames {_client.Interpolation.StarvedFrames}" +
+                      $" | prediction {(_prediction ? "on" : "off")}, unconfirmed inputs {_client.Prediction.PendingInputs}, corrections {_client.Prediction.Corrections} (largest {_client.Prediction.LargestCorrection:F2})");
             Debug.Log($"[Arena] motion: {_motion.TakeSummary()}");
         }
     }
@@ -269,7 +283,8 @@ public sealed class ArenaGame : MonoBehaviour
             ClientStatus.Connecting => $"Connecting to {serverHost}:{serverPort}...",
             ClientStatus.Joining => "Joining...",
             ClientStatus.Joined => $"Player {_client.LocalPlayerId}  |  {_client.Players.Count} in arena  |  ping {_client.PingMs} ms  |  " +
-                                   $"smoothing {(_smoothing ? "on" : "off")} (T)  |  move: WASD or arrows",
+                                   $"prediction {(_prediction ? "on" : "off")} (P)  |  smoothing {(_smoothing ? "on" : "off")} (T)  |  " +
+                                   $"corrections {_client.Prediction.Corrections}  |  move: WASD or arrows",
             _ => $"{_client.DisconnectReason}  Press R to try again.",
         };
 

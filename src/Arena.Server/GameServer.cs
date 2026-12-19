@@ -61,7 +61,9 @@ public sealed class GameServer(World world, ITransport transport, Action<string>
                 break;
 
             case InputMessage input when connection.PlayerId is int playerId:
-                world.SetInput(playerId, input.Sequence, input.Input);
+                // Oldest first, so they queue in order. Ones already received are skipped.
+                for (int i = input.Inputs.Count - 1; i >= 0; i--)
+                    world.QueueInput(playerId, input.Sequence - (uint)i, input.Inputs[i]);
                 break;
 
             case InputMessage:

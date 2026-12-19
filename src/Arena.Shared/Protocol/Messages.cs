@@ -51,34 +51,72 @@ namespace Arena.Shared.Protocol
     }
 
     /// <summary>
-    /// The keys a client is holding. Sequence numbers let the server drop
-    /// inputs that arrive late or out of order, since these are sent over
-    /// UDP without guaranteed delivery.
+    /// The keys a client held for its newest tick, plus the ticks just before it.
+    /// Each input stands for one tick of movement. Sending the last few again
+    /// in every packet means a lost packet costs nothing: its inputs arrive in
+    /// the next one. Sequence numbers let the server skip ones it already has.
     /// </summary>
     public sealed class InputMessage : IMessage
     {
+        /// <summary>Inputs carried per packet: the newest and up to 4 before it.</summary>
+        public const int MaxInputs = 5;
+
+        private readonly InputFlags[] _inputs;
+
+        /// <summary>A single input.</summary>
         public InputMessage(uint sequence, InputFlags input)
+            : this(sequence, new[] { input })
         {
-            Sequence = sequence;
-            Input = input;
         }
 
+        /// <param name="sequence">Sequence number of the newest input.</param>
+        /// <param name="newestFirst">Inputs for <paramref name="sequence"/>, sequence - 1, and so on.</param>
+        public InputMessage(uint sequence, IReadOnlyList<InputFlags> newestFirst)
+        {
+            if (newestFirst.Count < 1 || newestFirst.Count > MaxInputs)
+                throw new ArgumentOutOfRangeException(nameof(newestFirst), $"Must hold 1 to {MaxInputs} inputs.");
+            if (newestFirst.Count > sequence)
+                throw new ArgumentOutOfRangeException(nameof(newestFirst), "Sequence numbers start at 1.");
+
+            Sequence = sequence;
+            _inputs = new InputFlags[newestFirst.Count];
+            for (int i = 0; i < _inputs.Length; i++)
+                _inputs[i] = newestFirst[i];
+        }
+
+        /// <summary>Sequence number of the newest input.</summary>
         public uint Sequence { get; }
-        public InputFlags Input { get; }
+
+        /// <summary>The newest input.</summary>
+        public InputFlags Input => _inputs[0];
+
+        /// <summary>Inputs newest first: index i belongs to sequence number <c>Sequence - i</c>.</summary>
+        public IReadOnlyList<InputFlags> Inputs => _inputs;
+
         public MessageType Type => MessageType.Input;
 
         public void WriteBody(PacketWriter writer)
         {
             writer.WriteUInt32(Sequence);
-            writer.WriteByte((byte)Input);
+            writer.WriteByte((byte)_inputs.Length);
+            foreach (var input in _inputs)
+                writer.WriteByte((byte)input);
         }
 
         internal static bool TryRead(ref PacketReader reader, out InputMessage? message)
         {
             message = null;
             if (!reader.TryReadUInt32(out uint sequence)) return false;
-            if (!reader.TryReadByte(out byte input)) return false;
-            message = new InputMessage(sequence, (InputFlags)input);
+            if (!reader.TryReadByte(out byte count) || count < 1 || count > MaxInputs || count > sequence) return false;
+
+            var inputs = new InputFlags[count];
+            for (int i = 0; i < count; i++)
+            {
+                if (!reader.TryReadByte(out byte input)) return false;
+                inputs[i] = (InputFlags)input;
+            }
+
+            message = new InputMessage(sequence, inputs);
             return true;
         }
     }
@@ -145,7 +183,10 @@ namespace Arena.Shared.Protocol
         public int Id { get; }
         public Vector2 Position { get; }
 
-        /// <summary>The newest input the server has applied for this player (used for prediction in step 2).</summary>
+        /// <summary>
+        /// The newest input the server has applied for this player. The player's own
+        /// client uses it to replay the inputs the server hasn't applied yet.
+        /// </summary>
         public uint LastInputSequence { get; }
 
         public bool Equals(PlayerState other) =>
