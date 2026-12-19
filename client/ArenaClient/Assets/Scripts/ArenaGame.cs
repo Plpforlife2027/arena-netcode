@@ -243,7 +243,7 @@ public sealed class ArenaGame : MonoBehaviour
 
         camera.orthographic = true;
         // Fit the arena's height plus a margin; wide windows show extra space at the sides.
-        camera.orthographicSize = GameConstants.ArenaHalfHeight + 1f;
+        camera.orthographicSize = GameConstants.ArenaHalfHeight + 2.2f; // Room above the walls for two status lines.
         camera.transform.position = new Vector3(0f, 0f, -10f);
         camera.clearFlags = CameraClearFlags.SolidColor;
         camera.backgroundColor = new Color(0.07f, 0.07f, 0.1f);
@@ -282,12 +282,12 @@ public sealed class ArenaGame : MonoBehaviour
         {
             ClientStatus.Connecting => $"Connecting to {serverHost}:{serverPort}...",
             ClientStatus.Joining => "Joining...",
-            ClientStatus.Joined => $"Player {_client.LocalPlayerId}  |  {_client.Players.Count} in arena  |  ping {_client.PingMs} ms  |  " +
+            ClientStatus.Joined => $"Player {_client.LocalPlayerId}  |  {_client.Players.Count} in arena  |  ping {_client.PingMs} ms  |  move: WASD or arrows\n" +
                                    $"prediction {(_prediction ? "on" : "off")} (P)  |  smoothing {(_smoothing ? "on" : "off")} (T)  |  " +
-                                   $"corrections {_client.Prediction.Corrections}  |  move: WASD or arrows",
+                                   $"corrections {_client.Prediction.Corrections}",
             _ => $"{_client.DisconnectReason}  Press R to try again.",
         };
 
-        GUI.Label(new Rect(16, 12, Screen.width - 32, 30), text, _statusStyle);
+        GUI.Label(new Rect(16, 8, Screen.width - 32, 56), text, _statusStyle);
     }
 }
