@@ -119,11 +119,15 @@ public sealed class BadNetworkTests : IDisposable
 
         float fromX = client.Players[me].X;
         uint fromTick = client.LatestTick;
-        RunUntil(() => client.LatestTick >= fromTick + 30 && client.Players[me].X < 9f, "one second of server time");
+        // Two seconds: a late input makes the server pause the player for a tick
+        // and catch up later, so over any one second the speed can read 4.83 or
+        // 5.17; over two, each pause or catch-up moves it under 2%.
+        RunUntil(() => client.LatestTick >= fromTick + 60 || client.Players[me].X > 8.5f, "two seconds of server time");
 
         float speed = (client.Players[me].X - fromX) * GameConstants.TickRate / (client.LatestTick - fromTick);
         _output.WriteLine($"speed {speed:F2} units/s (full speed is {GameConstants.MoveSpeed})");
-        Assert.InRange(speed, GameConstants.MoveSpeed * 0.95f, GameConstants.MoveSpeed * 1.01f);
+        Assert.True(client.LatestTick - fromTick >= 55, "measured too short a time");
+        Assert.InRange(speed, GameConstants.MoveSpeed * 0.95f, GameConstants.MoveSpeed * 1.05f);
     }
 
     [Fact]
@@ -250,6 +254,69 @@ public sealed class BadNetworkTests : IDisposable
 
         // One tick of movement is 0.167; a frame should never show more than that.
         Assert.True(largestDrawJump <= GameConstants.MoveSpeed * GameConstants.TickDelta + 0.01f, $"jumped {largestDrawJump}");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ShootingAMovingTarget_HitsWhatYouSee_OnlyWithLagCompensation(bool lagCompensation)
+    {
+        _server.World.LagCompensation = lagCompensation;
+        _server.World.ShotDamage = 0; // Target practice: measure hits without the target dying.
+        var shooter = ConnectAndJoin();
+        var target = ConnectAndJoin();
+        int shooterId = shooter.LocalPlayerId!.Value;
+        int targetId = target.LocalPlayerId!.Value;
+        RunUntil(() => shooter.SmoothedPlayers.ContainsKey(targetId) && target.Players.ContainsKey(targetId), "both visible");
+
+        // The target runs up and down across the shooter's line of fire, and
+        // the shooter aims exactly at the target as drawn on its own screen.
+        var aim = Vector2.UnitX;
+        var deadline = _clock.Elapsed + TimeSpan.FromSeconds(6);
+        while (_clock.Elapsed < deadline)
+        {
+            if (target.Players.TryGetValue(targetId, out var t))
+            {
+                if (t.Y > 4f) _held[target] = InputFlags.Down;
+                else if (t.Y < -4f || _held[target] == InputFlags.None) _held[target] = InputFlags.Up;
+            }
+
+            bool targetVisible = shooter.SmoothedPlayers.TryGetValue(targetId, out var seen) &&
+                                 shooter.Health.TryGetValue(targetId, out int health) && health > 0;
+            if (targetVisible && shooter.SmoothedPlayers.TryGetValue(shooterId, out var me))
+                aim = Vector2.Normalize(seen - me);
+            _held[shooter] = targetVisible ? InputFlags.Fire : InputFlags.None;
+
+            FrameAiming(shooter, aim);
+        }
+
+        // Stop firing and wait for the last verdicts to come back.
+        _held[shooter] = InputFlags.None;
+        var settle = _clock.Elapsed + TimeSpan.FromSeconds(1);
+        while (_clock.Elapsed < settle) FrameAiming(shooter, aim);
+
+        double rate = shooter.HitsConfirmed / (double)shooter.ShotsFired;
+        _output.WriteLine($"lag compensation {(lagCompensation ? "on" : "off")}: {shooter.HitsConfirmed} of {shooter.ShotsFired} shots hit ({rate:P0}), " +
+                          $"target killed {_server.World.Players.Single(p => p.Id == targetId).Deaths} times");
+        Assert.True(shooter.ShotsFired >= 10, $"only {shooter.ShotsFired} shots");
+        if (lagCompensation)
+            Assert.True(rate >= 0.9, $"only {rate:P0} hit");
+        else
+            Assert.True(rate <= 0.5, $"{rate:P0} hit even without compensation");
+    }
+
+    /// <summary>Like <see cref="Frame"/>, but passes an aim direction to one client.</summary>
+    private void FrameAiming(ArenaClient aiming, Vector2 aim)
+    {
+        var now = _clock.Elapsed;
+        float dt = (float)(now - _last).TotalSeconds;
+        _last = now;
+
+        _transport.Poll();
+        _server.Update(_ticker.Advance(dt));
+        foreach (var client in _clients)
+            client.Update(dt, _held[client], client == aiming ? aim : Vector2.UnitX);
+        Thread.Sleep(2);
     }
 
     public void Dispose()

@@ -16,6 +16,10 @@ public class ProtocolTests
         new WorldUpdate(1234, [new PlayerState(1, new Vector2(-3.5f, 2.25f), 10), new PlayerState(2, Vector2.Zero, 0)]),
         new WorldUpdate(5, []),
         new PlayerLeft(3),
+        new InputMessage(7, [PlayerInput.Firing(InputFlags.Up, new Vector2(0.6f, -0.8f), 123.5), new PlayerInput(InputFlags.Up)]),
+        new WorldUpdate(9, [new PlayerState(2, Vector2.One, 4, health: 75, kills: 3), new PlayerState(3, Vector2.Zero, 1, health: 0)]),
+        new Shot(40, 1, new Vector2(-6f, 0f), new Vector2(5.5f, 0.25f), 2),
+        new Shot(41, 2, Vector2.Zero, new Vector2(0f, 25f), 0),
     };
 
     [Theory]
@@ -46,13 +50,15 @@ public class ProtocolTests
         // 1 type + 4 sequence + 1 count + 1 byte per input
         Assert.Equal(7, Packets.Encode(new InputMessage(1, InputFlags.Up)).Length);
         Assert.Equal(11, Packets.Encode(new InputMessage(9, new InputFlags[InputMessage.MaxInputs])).Length);
+        // A firing input adds its aim (2) and view time (4).
+        Assert.Equal(13, Packets.Encode(new InputMessage(1, [PlayerInput.Firing(InputFlags.None, Vector2.UnitX, 10)])).Length);
 
         var full = new PlayerState[GameConstants.MaxPlayers];
         for (int i = 0; i < full.Length; i++)
             full[i] = new PlayerState(i + 1, Vector2.One, 1);
 
-        // 1 type + 4 tick + 1 count + 16 per player
-        Assert.Equal(6 + 16 * GameConstants.MaxPlayers, Packets.Encode(new WorldUpdate(1, full)).Length);
+        // 1 type + 4 tick + 1 count + 19 per player
+        Assert.Equal(6 + 19 * GameConstants.MaxPlayers, Packets.Encode(new WorldUpdate(1, full)).Length);
     }
 
     [Theory]
@@ -146,7 +152,7 @@ public class ProtocolTests
             var bytes = new byte[random.Next(0, 80)];
             random.NextBytes(bytes);
             if (bytes.Length > 0 && random.Next(2) == 0)
-                bytes[0] = (byte)random.Next(1, 14); // Often start with a real type to reach deeper code.
+                bytes[0] = (byte)random.Next(1, 15); // Often start with a real type to reach deeper code.
 
             Packets.TryDecode(bytes, out _); // Must return, never throw.
         }

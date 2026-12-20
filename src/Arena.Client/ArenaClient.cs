@@ -30,11 +30,17 @@ namespace Arena.Client
         private readonly NetManager _manager;
         private readonly Dictionary<int, Vector2> _players = new Dictionary<int, Vector2>();
         private readonly Dictionary<int, Vector2> _smoothed = new Dictionary<int, Vector2>();
+        private readonly Dictionary<int, int> _health = new Dictionary<int, int>();
+        private readonly Dictionary<int, int> _drawnHealth = new Dictionary<int, int>();
+        private readonly List<(uint Tick, Dictionary<int, int> Health)> _healthHistory = new List<(uint, Dictionary<int, int>)>();
+        private readonly Dictionary<int, int> _kills = new Dictionary<int, int>();
         private readonly Predictor _predictor = new Predictor();
-        private readonly InputFlags[] _recentInputs = new InputFlags[InputMessage.MaxInputs];
+        private readonly PlayerInput[] _recentInputs = new PlayerInput[InputMessage.MaxInputs];
+        private readonly List<Shot> _shotsToShow = new List<Shot>();
         private Interpolator _interpolator = new Interpolator();
         private NetPeer? _server;
         private uint _inputSequence;
+        private uint _lastShotSequence;
         private float _sendInterval = GameConstants.TickDelta;
         private float _sinceLastSend;
 
@@ -106,6 +112,36 @@ namespace Arena.Client
         /// <summary>Raised after each new world update is applied.</summary>
         public event Action? WorldUpdated;
 
+        /// <summary>
+        /// A shot to draw. Our own appear the moment we fire (predicted); other
+        /// players' appear when our delayed view of the game reaches the moment
+        /// they fired, so they line up with where we see the shooter.
+        /// </summary>
+        public event Action<ShotView>? ShotFired;
+
+        /// <summary>The server confirmed one of our shots hit this player.</summary>
+        public event Action<int>? HitConfirmed;
+
+        /// <summary>Every player's health (0 = dead, waiting to respawn), from the newest update.</summary>
+        public IReadOnlyDictionary<int, int> Health => _health;
+
+        /// <summary>Every player's kill count, from the newest update.</summary>
+        public IReadOnlyDictionary<int, int> Kills => _kills;
+
+        /// <summary>
+        /// Health as of the moment being drawn: other players are drawn about
+        /// 100 ms in the past, so their deaths must show then too, not early.
+        /// Our own is current. Use this for drawing.
+        /// </summary>
+        public IReadOnlyDictionary<int, int> DrawnHealth => _drawnHealth;
+
+        /// <summary>Our own health, or 0 before joining.</summary>
+        public int LocalHealth => LocalPlayerId is int me && _health.TryGetValue(me, out int h) ? h : 0;
+
+        /// <summary>Shots we fired, and how many the server said hit.</summary>
+        public long ShotsFired { get; private set; }
+        public long HitsConfirmed { get; private set; }
+
         public void Connect(string host, int port)
         {
             if (Status != ClientStatus.NotStarted)
@@ -119,12 +155,21 @@ namespace Arena.Client
         }
 
         /// <summary>Handles network events and sends the held keys at the server's tick rate.</summary>
-        public void Update(float deltaSeconds, InputFlags input)
+        public void Update(float deltaSeconds, InputFlags input) => Update(deltaSeconds, input, Vector2.UnitX);
+
+        /// <summary>
+        /// Handles network events and sends the held keys at the server's tick
+        /// rate. <paramref name="aim"/> is the direction to shoot in when
+        /// <see cref="InputFlags.Fire"/> is held.
+        /// </summary>
+        public void Update(float deltaSeconds, InputFlags input, Vector2 aim)
         {
             _manager.PollEvents();
 
             _interpolator.Advance(deltaSeconds);
             _interpolator.Sample(_smoothed);
+            SampleDrawnHealth();
+            ReleaseShotsReachedByOurView();
 
             if (Status == ClientStatus.Joined && _server != null)
             {
@@ -133,7 +178,7 @@ namespace Arena.Client
                 {
                     // Don't send a burst after a hitch; one tick of input is enough.
                     _sinceLastSend %= _sendInterval;
-                    SendInput(_server, input);
+                    SendInput(_server, input, aim);
                 }
             }
 
@@ -142,12 +187,30 @@ namespace Arena.Client
                 _smoothed[me] = _predictor.DrawPosition(_sinceLastSend / _sendInterval);
         }
 
-        private void SendInput(NetPeer server, InputFlags input)
+        private void SendInput(NetPeer server, InputFlags keys, Vector2 aim)
         {
             uint sequence = ++_inputSequence;
 
+            // A shot records the moment we're looking at, so the server can
+            // check it against what we saw (lag compensation).
+            var input = (keys & InputFlags.Fire) != 0
+                ? PlayerInput.Firing(keys, aim, _interpolator.RenderTick)
+                : new PlayerInput(keys);
+
+            // Our shot leaves from where we stand before this tick's move, as on the server.
+            Vector2 origin = _predictor.HasPosition ? _predictor.Position
+                : LocalPlayerId is int me && _players.TryGetValue(me, out var p) ? p : Vector2.Zero;
+
             // Move ourselves now instead of waiting for the server's answer.
-            _predictor.ApplyInput(sequence, input);
+            _predictor.ApplyInput(sequence, keys);
+
+            if (input.Fire && LocalHealth > 0 &&
+                (_lastShotSequence == 0 || sequence >= _lastShotSequence + Combat.FireCooldownTicks))
+            {
+                _lastShotSequence = sequence;
+                ShotsFired++;
+                ShotFired?.Invoke(PredictShot(origin, input.AimDirection));
+            }
 
             // Newest first, followed by the last few again. Sent unreliably:
             // if this packet is lost, the next one 33 ms later carries the same
@@ -155,8 +218,63 @@ namespace Arena.Client
             Array.Copy(_recentInputs, 0, _recentInputs, 1, _recentInputs.Length - 1);
             _recentInputs[0] = input;
             int count = (int)Math.Min(sequence, (uint)_recentInputs.Length);
-            var message = new InputMessage(sequence, new ArraySegment<InputFlags>(_recentInputs, 0, count));
+            var message = new InputMessage(sequence, new ArraySegment<PlayerInput>(_recentInputs, 0, count));
             server.Send(Packets.Encode(message), DeliveryMethod.Unreliable);
+        }
+
+        /// <summary>Our own shot, checked against the players as we see them, to draw it at once.</summary>
+        private ShotView PredictShot(Vector2 origin, Vector2 direction)
+        {
+            int me = LocalPlayerId ?? 0;
+            int hit = 0;
+            float nearest = Combat.ShotRange;
+            foreach (var pair in _smoothed)
+            {
+                if (pair.Key == me || !_drawnHealth.TryGetValue(pair.Key, out int health) || health <= 0)
+                    continue;
+
+                if (Combat.HitDistance(origin, direction, pair.Value, GameConstants.PlayerRadius) is float distance && distance < nearest)
+                {
+                    nearest = distance;
+                    hit = pair.Key;
+                }
+            }
+
+            return new ShotView(me, origin, origin + direction * nearest, hit, isOwn: true);
+        }
+
+        /// <summary>Picks the health values from the newest update at or before the moment being drawn.</summary>
+        private void SampleDrawnHealth()
+        {
+            _drawnHealth.Clear();
+            if (_healthHistory.Count == 0)
+                return;
+
+            int index = 0;
+            while (index + 1 < _healthHistory.Count && _healthHistory[index + 1].Tick <= _interpolator.RenderTick)
+                index++;
+            if (index > 0)
+                _healthHistory.RemoveRange(0, index); // Older ones are no longer needed.
+
+            foreach (var pair in _healthHistory[0].Health)
+                _drawnHealth[pair.Key] = pair.Value;
+
+            if (LocalPlayerId is int me && _health.TryGetValue(me, out int mine))
+                _drawnHealth[me] = mine;
+        }
+
+        /// <summary>Shows other players' shots once our delayed view reaches the tick they fired.</summary>
+        private void ReleaseShotsReachedByOurView()
+        {
+            for (int i = 0; i < _shotsToShow.Count; i++)
+            {
+                var shot = _shotsToShow[i];
+                if (shot.Tick > _interpolator.RenderTick)
+                    continue;
+
+                _shotsToShow.RemoveAt(i--);
+                ShotFired?.Invoke(new ShotView(shot.ShooterId, shot.From, shot.To, shot.HitPlayerId, isOwn: false));
+            }
         }
 
         public void Disconnect() => _manager.DisconnectAll();
@@ -204,6 +322,11 @@ namespace Arena.Client
             _interpolator.Clear();
             _smoothed.Clear();
             _predictor.Clear();
+            _health.Clear();
+            _drawnHealth.Clear();
+            _healthHistory.Clear();
+            _kills.Clear();
+            _shotsToShow.Clear();
         }
 
         private void Handle(IMessage message)
@@ -225,6 +348,22 @@ namespace Arena.Client
                 case PlayerLeft left:
                     if (_players.Remove(left.PlayerId))
                         PlayerRemoved?.Invoke(left.PlayerId);
+                    _health.Remove(left.PlayerId);
+                    _kills.Remove(left.PlayerId);
+                    break;
+
+                case Shot shot when shot.ShooterId == LocalPlayerId:
+                    // Already drawn when we fired; just count the hit.
+                    if (shot.HitPlayerId != 0)
+                    {
+                        HitsConfirmed++;
+                        HitConfirmed?.Invoke(shot.HitPlayerId);
+                    }
+                    break;
+
+                case Shot shot:
+                    if (_shotsToShow.Count < 64)
+                        _shotsToShow.Add(shot);
                     break;
             }
         }
@@ -242,18 +381,36 @@ namespace Arena.Client
             foreach (var player in update.Players)
             {
                 _players[player.Id] = player.Position;
+                _health[player.Id] = player.Health;
+                _kills[player.Id] = player.Kills;
                 present.Add(player.Id);
 
                 if (player.Id == LocalPlayerId)
-                    _predictor.Reconcile(player.Position, player.LastInputSequence);
+                {
+                    // While dead the server ignores our movement, so the prediction
+                    // must too. Dying and respawning move us in ways we couldn't
+                    // predict, so those aren't counted as prediction errors.
+                    bool aliveChanged = _predictor.Frozen == player.IsAlive;
+                    _predictor.Frozen = !player.IsAlive;
+                    _predictor.Reconcile(player.Position, player.LastInputSequence, expectedJump: aliveChanged);
+                }
             }
 
             // Anyone missing from the update has gone, even if PlayerLeft was delayed.
             foreach (int id in new List<int>(_players.Keys))
             {
                 if (!present.Contains(id) && _players.Remove(id))
+                {
+                    _health.Remove(id);
+                    _kills.Remove(id);
                     PlayerRemoved?.Invoke(id);
+                }
             }
+
+            // Remember health per tick, to draw it in step with the delayed positions.
+            _healthHistory.Add((update.Tick, new Dictionary<int, int>(_health)));
+            if (_healthHistory.Count > 64)
+                _healthHistory.RemoveAt(0);
 
             WorldUpdated?.Invoke();
         }

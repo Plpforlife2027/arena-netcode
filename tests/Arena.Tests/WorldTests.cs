@@ -56,7 +56,7 @@ public class WorldTests
         var world = new World();
         var player = world.AddPlayer()!;
 
-        world.QueueInput(player.Id, 1, (InputFlags)0xF0);
+        world.QueueInput(player.Id, 1, (InputFlags)0xE0); // Bits no key uses.
         world.Step();
 
         Assert.Equal(InputFlags.None, player.Input);

@@ -13,12 +13,50 @@ public sealed class PlayerView : MonoBehaviour
     };
 
     private static Sprite _circle;
+    private static Sprite _square;
+
+    private SpriteRenderer[] _renderers;
+    private Transform _healthFill;
+    private GameObject _healthBar;
+    private float _flash;
+
+    public static Color ColorOf(int playerId) => Colors[(playerId - 1) % Colors.Length];
+
+    /// <summary>Shows health as a bar above the player, and fades the player out while dead.</summary>
+    public void SetHealth(int health)
+    {
+        float fraction = Mathf.Clamp01(health / (float)Combat.MaxHealth);
+        _healthFill.localScale = new Vector3(fraction, 1f, 1f);
+        _healthFill.localPosition = new Vector3((fraction - 1f) / 2f, 0f, 0f);
+        _healthBar.SetActive(health > 0 && health < Combat.MaxHealth);
+
+        float alpha = health > 0 ? 1f : 0.2f;
+        foreach (var r in _renderers)
+        {
+            var c = r.color;
+            c.a = alpha;
+            r.color = c;
+        }
+    }
+
+    /// <summary>Briefly enlarges the player, to show they were hit.</summary>
+    public void Flash() => _flash = 0.12f;
+
+    private void Update()
+    {
+        if (_flash <= 0f)
+            return;
+
+        _flash -= Time.unscaledDeltaTime;
+        transform.localScale = Vector3.one * (_flash > 0f ? 1.15f : 1f);
+    }
 
     public static PlayerView Create(int playerId, bool isLocal, Transform parent)
     {
         var go = new GameObject(isLocal ? $"Player {playerId} (you)" : $"Player {playerId}");
         go.transform.SetParent(parent, false);
         var view = go.AddComponent<PlayerView>();
+        CreateHealthBar(view, go.transform);
 
         float diameter = GameConstants.PlayerRadius * 2f;
 
@@ -38,10 +76,54 @@ public sealed class PlayerView : MonoBehaviour
         body.transform.localScale = Vector3.one * diameter;
         var renderer = body.AddComponent<SpriteRenderer>();
         renderer.sprite = Circle();
-        renderer.color = Colors[(playerId - 1) % Colors.Length];
+        renderer.color = ColorOf(playerId);
         renderer.sortingOrder = 2;
 
+        // The body and ring fade when dead; the health bar keeps its own colors.
+        view._renderers = System.Array.FindAll(go.GetComponentsInChildren<SpriteRenderer>(true),
+            r => !r.transform.IsChildOf(view._healthBar.transform));
+        view.SetHealth(Combat.MaxHealth);
         return view;
+    }
+
+    private static void CreateHealthBar(PlayerView view, Transform parent)
+    {
+        var bar = new GameObject("Health");
+        bar.transform.SetParent(parent, false);
+        bar.transform.localPosition = new Vector3(0f, GameConstants.PlayerRadius + 0.25f, 0f);
+        bar.transform.localScale = new Vector3(1f, 0.12f, 1f);
+
+        var back = new GameObject("Back");
+        back.transform.SetParent(bar.transform, false);
+        var backRenderer = back.AddComponent<SpriteRenderer>();
+        backRenderer.sprite = Square();
+        backRenderer.color = new Color(0f, 0f, 0f, 0.6f);
+        backRenderer.sortingOrder = 4;
+
+        var fill = new GameObject("Fill");
+        fill.transform.SetParent(bar.transform, false);
+        var fillRenderer = fill.AddComponent<SpriteRenderer>();
+        fillRenderer.sprite = Square();
+        fillRenderer.color = new Color(0.4f, 0.9f, 0.4f);
+        fillRenderer.sortingOrder = 5;
+
+        view._healthBar = bar;
+        view._healthFill = fill.transform;
+    }
+
+    /// <summary>A plain white square one unit wide.</summary>
+    private static Sprite Square()
+    {
+        if (_square != null)
+            return _square;
+
+        var texture = new Texture2D(4, 4, TextureFormat.RGBA32, false);
+        var pixels = new Color32[16];
+        for (int i = 0; i < pixels.Length; i++) pixels[i] = new Color32(255, 255, 255, 255);
+        texture.SetPixels32(pixels);
+        texture.Apply();
+        _square = Sprite.Create(texture, new Rect(0, 0, 4, 4), new Vector2(0.5f, 0.5f), 4);
+        return _square;
     }
 
     /// <summary>A smooth white circle one unit wide, made in code so the project needs no art files.</summary>

@@ -172,8 +172,12 @@ public sealed class ClientTests : IDisposable
             frames++;
 
             if (step == 0f) stillFrames++;
-            // Smoothed movement should never be faster than real speed (+10% catch-up, + timing slack).
-            worstOverspeed = Math.Max(worstOverspeed, step - dt * GameConstants.MoveSpeed * 1.25f);
+            // Smoothed movement should never be much faster than real speed. The
+            // limit is 2x: when one of the mover's inputs reaches the server
+            // late, the server catches up by applying two inputs in one tick
+            // (World.Step), so for a tick the mover really does go twice as far.
+            // Plus 10% for the playback clock catching up, and timing slack.
+            worstOverspeed = Math.Max(worstOverspeed, step - dt * GameConstants.MoveSpeed * 2f * 1.25f);
 
             return clock.Elapsed > TimeSpan.FromSeconds(0.5) || x > 8f;
         }, "half a second of movement");

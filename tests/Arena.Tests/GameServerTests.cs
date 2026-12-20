@@ -143,6 +143,27 @@ public class GameServerTests
     }
 
     [Fact]
+    public void Shots_AreSentReliablyToEveryone_AndHealthAppearsInUpdates()
+    {
+        int shooter = Join(1);
+        int target = Join(2);
+        _net.Sent.Clear();
+
+        Receive(1, new InputMessage(1, [PlayerInput.Firing(InputFlags.None, System.Numerics.Vector2.UnitX, 0)]));
+        _server.Update(1);
+
+        foreach (int connection in new[] { 1, 2 })
+        {
+            var shot = Assert.Single(_net.SentTo<Shot>(connection));
+            Assert.Equal((shooter, target), (shot.ShooterId, shot.HitPlayerId));
+            Assert.Contains(_net.Sent, s => s.Connection == connection && s.Message is Shot && s.Delivery == Delivery.Reliable);
+        }
+
+        var update = _net.SentTo<WorldUpdate>(2).Last();
+        Assert.Equal(Combat.MaxHealth - Combat.ShotDamage, update.Players.Single(p => p.Id == target).Health);
+    }
+
+    [Fact]
     public void InputBeforeJoining_IsIgnored()
     {
         _server.OnConnected(1);

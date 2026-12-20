@@ -19,6 +19,7 @@ using UnityEngine.InputSystem;
 ///   -screenshot shot.png     save a screenshot one second before quitting
 ///   -smoothing off           draw raw server positions (to compare); toggle in game with T
 ///   -prediction off          draw our own player where the server says, a round trip late; toggle with P
+///   -autoFire                aim at the nearest other player and keep firing
 /// </summary>
 public sealed class ArenaGame : MonoBehaviour
 {
@@ -33,6 +34,7 @@ public sealed class ArenaGame : MonoBehaviour
     private bool _prediction = true;
     private InputFlags _autoMove;
     private bool _patrol;
+    private bool _autoFire;
     private float _quitAfter = -1f;
     private string _screenshotPath;
     private float _nextLog;
@@ -69,7 +71,7 @@ public sealed class ArenaGame : MonoBehaviour
             Debug.Log($"[Arena] prediction {(_prediction ? "on" : "off")}");
         }
 
-        _client.Update(Time.unscaledDeltaTime, ReadInput());
+        _client.Update(Time.unscaledDeltaTime, ReadInput(), ReadAim());
         SyncViews();
         _motion.Record(_client);
         LogProgress();
@@ -95,6 +97,8 @@ public sealed class ArenaGame : MonoBehaviour
         StopClient();
 
         _client = new ArenaClient { PredictionEnabled = _prediction };
+        _client.ShotFired += OnShotFired;
+        _client.HitConfirmed += OnHitConfirmed;
         _client.Connect(serverHost, serverPort);
         Debug.Log($"[Arena] connecting to {serverHost}:{serverPort}");
     }
@@ -128,6 +132,7 @@ public sealed class ArenaGame : MonoBehaviour
             }
 
             view.transform.localPosition = new Vector3(pair.Value.X, pair.Value.Y, 0f);
+            view.SetHealth(_client.DrawnHealth.TryGetValue(pair.Key, out int health) ? health : Combat.MaxHealth);
         }
 
         // Remove anyone we're no longer drawing (left, or not yet reached in the smoothed past).
@@ -162,20 +167,97 @@ public sealed class ArenaGame : MonoBehaviour
         if (IsHeld(KeyS) || IsHeld(KeyDown)) input |= InputFlags.Down;
         if (IsHeld(KeyA) || IsHeld(KeyLeft)) input |= InputFlags.Left;
         if (IsHeld(KeyD) || IsHeld(KeyRight)) input |= InputFlags.Right;
+
+        bool fire = IsHeld(KeySpace) || MouseHeld() || (_autoFire && NearestTarget() != null);
+        if (fire) input |= InputFlags.Fire;
         return input;
     }
 
+    /// <summary>Direction to shoot: towards the mouse, or the nearest player with -autoFire.</summary>
+    private System.Numerics.Vector2 ReadAim()
+    {
+        if (_client.LocalPlayerId is not int me || !_client.SmoothedPlayers.TryGetValue(me, out var self))
+            return System.Numerics.Vector2.UnitX;
+
+        System.Numerics.Vector2 target;
+        if (_autoFire)
+        {
+            if (NearestTarget() is not System.Numerics.Vector2 nearest)
+                return System.Numerics.Vector2.UnitX;
+            target = nearest;
+        }
+        else
+        {
+            var camera = Camera.main;
+            if (camera == null)
+                return System.Numerics.Vector2.UnitX;
+            var world = camera.ScreenToWorldPoint(MousePosition());
+            target = new System.Numerics.Vector2(world.x, world.y);
+        }
+
+        var direction = target - self;
+        return direction == System.Numerics.Vector2.Zero ? System.Numerics.Vector2.UnitX : System.Numerics.Vector2.Normalize(direction);
+    }
+
+    /// <summary>Where the closest living other player is drawn, if any.</summary>
+    private System.Numerics.Vector2? NearestTarget()
+    {
+        if (_client.LocalPlayerId is not int me || !_client.SmoothedPlayers.TryGetValue(me, out var self))
+            return null;
+
+        System.Numerics.Vector2? best = null;
+        float bestDistance = float.MaxValue;
+        foreach (var pair in _client.SmoothedPlayers)
+        {
+            if (pair.Key == me || !_client.DrawnHealth.TryGetValue(pair.Key, out int health) || health <= 0)
+                continue;
+
+            float distance = System.Numerics.Vector2.Distance(self, pair.Value);
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                best = pair.Value;
+            }
+        }
+
+        return best;
+    }
+
+    private int LocalKills => _client.LocalPlayerId is int me && _client.Kills.TryGetValue(me, out int kills) ? kills : 0;
+
+    // ---------- Shots ----------
+
+    private void OnShotFired(ShotView shot)
+    {
+        var color = shot.IsOwn ? Color.white : PlayerView.ColorOf(shot.ShooterId);
+        ShotTracer.Spawn(transform, new Vector3(shot.From.X, shot.From.Y, 0f), new Vector3(shot.To.X, shot.To.Y, 0f), color);
+
+        // Other players' hits are already confirmed by the server; show them.
+        if (!shot.IsOwn && shot.HitPlayerId != 0 && _views.TryGetValue(shot.HitPlayerId, out var victim))
+            victim.Flash();
+    }
+
+    private void OnHitConfirmed(int victimId)
+    {
+        if (_views.TryGetValue(victimId, out var victim))
+            victim.Flash();
+    }
+
     // Works with either Unity input setting: the new Input System or the old Input Manager.
-    private const int KeyW = 0, KeyA = 1, KeyS = 2, KeyD = 3, KeyUp = 4, KeyDown = 5, KeyLeft = 6, KeyRight = 7, KeyR = 8, KeyT = 9, KeyP = 10;
+    private const int KeyW = 0, KeyA = 1, KeyS = 2, KeyD = 3, KeyUp = 4, KeyDown = 5, KeyLeft = 6, KeyRight = 7, KeyR = 8, KeyT = 9, KeyP = 10, KeySpace = 11;
 
 #if ENABLE_INPUT_SYSTEM
-    private static readonly Key[] Keys = { Key.W, Key.A, Key.S, Key.D, Key.UpArrow, Key.DownArrow, Key.LeftArrow, Key.RightArrow, Key.R, Key.T, Key.P };
+    private static readonly Key[] Keys = { Key.W, Key.A, Key.S, Key.D, Key.UpArrow, Key.DownArrow, Key.LeftArrow, Key.RightArrow, Key.R, Key.T, Key.P, Key.Space };
     private static bool IsHeld(int key) => Keyboard.current != null && Keyboard.current[Keys[key]].isPressed;
     private static bool WasPressed(int key) => Keyboard.current != null && Keyboard.current[Keys[key]].wasPressedThisFrame;
+    private static bool MouseHeld() => Mouse.current != null && Mouse.current.leftButton.isPressed;
+    private static Vector3 MousePosition() => Mouse.current != null ? (Vector3)Mouse.current.position.ReadValue() : Vector3.zero;
 #else
-    private static readonly KeyCode[] Keys = { KeyCode.W, KeyCode.A, KeyCode.S, KeyCode.D, KeyCode.UpArrow, KeyCode.DownArrow, KeyCode.LeftArrow, KeyCode.RightArrow, KeyCode.R, KeyCode.T, KeyCode.P };
+    private static readonly KeyCode[] Keys = { KeyCode.W, KeyCode.A, KeyCode.S, KeyCode.D, KeyCode.UpArrow, KeyCode.DownArrow, KeyCode.LeftArrow, KeyCode.RightArrow, KeyCode.R, KeyCode.T, KeyCode.P, KeyCode.Space };
     private static bool IsHeld(int key) => Input.GetKey(Keys[key]);
     private static bool WasPressed(int key) => Input.GetKeyDown(Keys[key]);
+    private static bool MouseHeld() => Input.GetMouseButton(0);
+    private static Vector3 MousePosition() => Input.mousePosition;
 #endif
 
     // ---------- Setup ----------
@@ -218,6 +300,10 @@ public sealed class ArenaGame : MonoBehaviour
                     if (float.TryParse(value, System.Globalization.NumberStyles.Float,
                             System.Globalization.CultureInfo.InvariantCulture, out float seconds))
                         _quitAfter = seconds;
+                    break;
+
+                case "-autoFire":
+                    _autoFire = true;
                     break;
 
                 case "-screenshot":
@@ -266,7 +352,8 @@ public sealed class ArenaGame : MonoBehaviour
             _nextLog = Time.realtimeSinceStartup + 1f;
             Debug.Log($"[Arena] tick {_client.LatestTick} | me ({position.X:F2}, {position.Y:F2}) | players {_client.Players.Count} | ping {_client.PingMs} ms" +
                       $" | smoothing {(_smoothing ? "on" : "off")}, buffer {_client.Interpolation.BufferedTicks:F1} ticks, starved frames {_client.Interpolation.StarvedFrames}" +
-                      $" | prediction {(_prediction ? "on" : "off")}, unconfirmed inputs {_client.Prediction.PendingInputs}, corrections {_client.Prediction.Corrections} (largest {_client.Prediction.LargestCorrection:F2})");
+                      $" | prediction {(_prediction ? "on" : "off")}, unconfirmed inputs {_client.Prediction.PendingInputs}, corrections {_client.Prediction.Corrections} (largest {_client.Prediction.LargestCorrection:F2})" +
+                      $" | health {_client.LocalHealth}, kills {(_client.Kills.TryGetValue(me, out int k) ? k : 0)}, shots {_client.ShotsFired}, hits confirmed {_client.HitsConfirmed}");
             Debug.Log($"[Arena] motion: {_motion.TakeSummary()}");
         }
     }
@@ -282,9 +369,8 @@ public sealed class ArenaGame : MonoBehaviour
         {
             ClientStatus.Connecting => $"Connecting to {serverHost}:{serverPort}...",
             ClientStatus.Joining => "Joining...",
-            ClientStatus.Joined => $"Player {_client.LocalPlayerId}  |  {_client.Players.Count} in arena  |  ping {_client.PingMs} ms  |  move: WASD or arrows\n" +
-                                   $"prediction {(_prediction ? "on" : "off")} (P)  |  smoothing {(_smoothing ? "on" : "off")} (T)  |  " +
-                                   $"corrections {_client.Prediction.Corrections}",
+            ClientStatus.Joined => $"Player {_client.LocalPlayerId}  |  health {_client.LocalHealth}  |  kills {LocalKills}  |  ping {_client.PingMs} ms\n" +
+                                   $"WASD + mouse  |  prediction {(_prediction ? "on" : "off")} (P)  |  smoothing {(_smoothing ? "on" : "off")} (T)",
             _ => $"{_client.DisconnectReason}  Press R to try again.",
         };
 

@@ -4,10 +4,11 @@ A small online multiplayer arena game, built to learn and show how real-time
 game networking works: a server that decides what happens, clients that only
 send input, and code that hides network lag.
 
-> **Status:** step 1 done, step 2 under way. Unity clients join the server,
-> see each other move smoothly, and stay playable on a laggy, lossy connection.
-> Your own player now responds instantly thanks to client-side prediction.
-> Next: combat.
+> **Status:** steps 1 and 2 done. Unity clients join the server, see each
+> other move smoothly, and stay playable on a laggy, lossy connection. Your
+> own player responds instantly thanks to client-side prediction, and you can
+> shoot each other, with hits judged by what the shooter saw (lag
+> compensation). Next: accounts and matchmaking.
 
 ![Two players in the arena; your own player has a white ring](docs/two-clients.png)
 
@@ -104,6 +105,51 @@ players saw as a small stutter. The server now keeps one input in reserve
 when catching up. That adds 33 ms to what others see, but not to your own
 movement.
 
+## Shooting (lag compensation)
+
+Aim with the mouse and click (or hold Space) to fire. Shots are instant
+(hitscan): 25 damage, 100 health, so four hits kill. You can fire about four
+times a second, and the dead come back after 2 seconds at the spawn point
+farthest from living players.
+
+The problem: other players are drawn about 100 ms in the past (smoothing)
+plus half your ping. If the server checked your shot against where targets
+are *now*, you would miss a moving player you hit dead-on on your screen.
+
+How it works:
+
+- When you fire, your input also carries your aim and the exact moment your
+  screen was showing (in 1/256ths of a tick), costing 6 more bytes.
+- The server keeps every player's position for the last half second. It
+  rewinds targets to that moment, blending between ticks exactly as your
+  screen did, and checks the shot against those positions.
+- It rewinds at most 15 ticks (0.5 s), so a very slow or cheating client
+  can't shoot into the distant past.
+- Damage is applied at the end of each tick, so when two players shoot each
+  other in the same tick, both hits count.
+- Your own shot line and hit flash show at once, without waiting for the
+  server. Others' shots appear when your delayed view reaches the moment
+  they fired, so they line up with where you see the players. Deaths also
+  show in step with that delayed view, not early.
+
+The logic lives in [`World`](src/Arena.Server/World.cs) and
+[`Combat`](src/Arena.Shared/Combat.cs).
+
+![A fight: each player has a health bar, and a shot line runs between them](docs/combat.png)
+
+**Measured**, by a test firing every 0.27 s at a target running back and
+forth, through the lag proxy (100 ms ping, 10 ms jitter, 5% packet loss),
+aiming at where the target is drawn on the shooter's screen:
+
+| | Shots that hit |
+|---|---|
+| Without lag compensation | 1–2 of 23 (4–9%) |
+| **With lag compensation** | **22–23 of 23 (96–100%)** |
+
+In two real game windows through the same proxy, one running and one standing
+still, both firing: 0 prediction corrections on either side over 20 seconds,
+with kills and respawns.
+
 ## Bad connections and disconnects
 
 Everything here runs on one PC, where packets arrive in under a millisecond.
@@ -123,7 +169,8 @@ automated tests and three real Unity windows:
 | What | Result |
 |---|---|
 | Other players' movement | Moved in 96–100% of frames; the 100 ms buffer never ran dry |
-| Player speed with 5% of input packets lost | 4.8–5.0 units/s over one second (lost inputs arrive in the next packet, and the server catches up) |
+| Player speed with 5% of input packets lost | 4.8–5.0 units/s over two seconds (lost inputs arrive in the next packet, and the server catches up) |
+| Shots at a moving target | 96–100% hit with lag compensation, 4–9% without |
 | Key press to your own player moving on screen | 6–43 ms with prediction; 245–279 ms without (ping + 100 ms smoothing + up to two 33 ms waits) |
 | Closing a game window | Removed from the server and other screens at once |
 | Crash or pulled cable (process killed) | Removed after the 5-second timeout |
@@ -146,10 +193,11 @@ hand-written binary, little-endian; the first byte is the message type.
 | Message | Direction | Delivery | Contents | Size |
 |---|---|---|---|---|
 | JoinRequest | client → server | reliable | protocol version | 3 B |
-| Input | client → server | unreliable, 30/s | newest sequence number, keys held for that tick and up to 4 before it | 7–11 B |
+| Input | client → server | unreliable, 30/s | newest sequence number, keys held for that tick and up to 4 before it; aim and view time for ticks that fire | 7–11 B, +6 per firing tick |
 | Welcome | server → client | reliable | your player id, tick rate | 6 B |
 | JoinRejected | server → client | with disconnect | reason (full, wrong version) | 2 B |
-| WorldUpdate | server → client | latest only, 30/s | tick, each player's id, position, last input applied | 6 + 16 per player |
+| WorldUpdate | server → client | latest only, 30/s | tick, each player's id, position, last input applied, health, kills | 6 + 19 per player |
+| Shot | server → client | reliable | tick, shooter, start and end of the shot line, who was hit | 29 B |
 | PlayerLeft | server → client | reliable | player id | 5 B |
 
 **Handling bad clients.** Every packet is treated as untrusted. The decoder
@@ -168,10 +216,10 @@ doesn't join within 5 seconds. It listens only on this PC unless started with
 | `src/Arena.Shared` | Movement rules and constants used by both sides |
 | `src/Arena.Shared/Protocol` | Message formats and safe decoding |
 | `src/Arena.Client` | Client networking: joins, sends keys 30 times a second, predicts your own movement, smooths everyone else's. Unity uses it as a DLL |
-| `client/ArenaClient` | Unity 6.3 project. Only reads keys and draws circles where the server says |
+| `client/ArenaClient` | Unity 6.3 project. Only reads keys and the mouse, and draws players, health bars and shot lines where the server says |
 | `src/Arena.Server` | Console app that runs the game. `GameServer` holds the logic; `LiteNetTransport` is the only part that touches the network |
 | `src/Arena.LagProxy` | Tool that adds ping, jitter and packet loss between clients and the server |
-| `tests/Arena.Tests` | 144 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy. Real-network tests run one at a time so their timings stay accurate |
+| `tests/Arena.Tests` | 179 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy. Real-network tests run one at a time so their timings stay accurate |
 
 ## Run it
 
@@ -189,12 +237,13 @@ project, so build once before opening it.
 1. Start the server (above).
 2. Open `client/ArenaClient` in Unity 6.3 and press Play, or use
    **Arena → Build Windows Player** and run `Build/ArenaClient.exe`.
-3. Start a second copy to see two players. Move with WASD or the arrow keys.
+3. Start a second copy to see two players. Move with WASD or the arrow keys,
+   aim with the mouse, and click or hold Space to shoot.
 
 In game, **P** toggles prediction and **T** toggles smoothing.
 
 A built copy also accepts `-server host:port`, `-prediction off` and `-smoothing off`, plus
-`-autoMove right` (or `patrol`), `-quitAfter 8` and `-screenshot shot.png` for
+`-autoMove right` (or `patrol`), `-autoFire` (aim at the nearest player and keep shooting), `-quitAfter 8` and `-screenshot shot.png` for
 testing without a keyboard. Each copy logs a smoothness report every second.
 
 ## Roadmap
@@ -206,6 +255,6 @@ testing without a keyboard. Each copy logs a smoothness report every second.
 - [x] Two players seeing each other move smoothly
 - [x] Disconnects and testing with fake lag
 - [x] Step 2a: client-side prediction and server reconciliation
-- [ ] Step 2b: combat (shooting, health, lag-compensated hits)
+- [x] Step 2b: combat (shooting, health, lag-compensated hits)
 - [ ] Step 3: accounts, matchmaking and leaderboard
 - [ ] Step 4: deploy and load test

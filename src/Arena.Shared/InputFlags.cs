@@ -15,5 +15,8 @@ namespace Arena.Shared
         Down = 1 << 1,
         Left = 1 << 2,
         Right = 1 << 3,
+
+        /// <summary>Fire button held. Shots go out as fast as the cooldown allows.</summary>
+        Fire = 1 << 4,
     }
 }

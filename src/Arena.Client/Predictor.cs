@@ -47,6 +47,12 @@ namespace Arena.Client
         /// <summary>False until the first server position arrives.</summary>
         public bool HasPosition { get; private set; }
 
+        /// <summary>
+        /// True while our player can't move (dead), so inputs, and replays of
+        /// them, leave the position alone, as on the server.
+        /// </summary>
+        public bool Frozen { get; set; }
+
         /// <summary>Where we predict we are after the newest input.</summary>
         public Vector2 Position => _current;
 
@@ -80,6 +86,7 @@ namespace Arena.Client
             _pending.Clear();
             _previous = _current = _correctionOffset = Vector2.Zero;
             HasPosition = false;
+            Frozen = false;
             LastCorrection = 0f;
         }
 
@@ -94,14 +101,19 @@ namespace Arena.Client
                 _pending.RemoveAt(0);
 
             _previous = _current;
-            _current = Movement.Step(_current, input, GameConstants.TickDelta);
+            _current = Move(_current, input);
         }
 
         /// <summary>
         /// Takes the server's position, which includes every input up to
         /// <paramref name="lastAppliedSequence"/>, and replays the rest on top.
         /// </summary>
-        public void Reconcile(Vector2 serverPosition, uint lastAppliedSequence)
+        /// <param name="expectedJump">
+        /// True when the game itself moved us in a way we couldn't predict (we
+        /// died or respawned): take the server's position at once, and don't
+        /// count it as a prediction error.
+        /// </param>
+        public void Reconcile(Vector2 serverPosition, uint lastAppliedSequence, bool expectedJump = false)
         {
             if (!HasPosition)
             {
@@ -117,9 +129,17 @@ namespace Arena.Client
 
             Vector2 replayed = serverPosition;
             foreach (var (_, input) in _pending)
-                replayed = Movement.Step(replayed, input, GameConstants.TickDelta);
+                replayed = Move(replayed, input);
 
             Vector2 error = _current - replayed;
+            if (expectedJump)
+            {
+                _previous = _current = replayed;
+                _correctionOffset = Vector2.Zero;
+                LastCorrection = 0f;
+                return;
+            }
+
             LastCorrection = error.Length();
             if (LastCorrection <= CorrectionThreshold)
             {
@@ -140,6 +160,9 @@ namespace Arena.Client
             if (_correctionOffset.Length() > SnapDistance)
                 _correctionOffset = Vector2.Zero;
         }
+
+        private Vector2 Move(Vector2 position, InputFlags input) =>
+            Frozen ? position : Movement.Step(position, input, GameConstants.TickDelta);
 
         /// <summary>Fades out any correction. Call once per frame.</summary>
         public void Advance(float deltaSeconds)

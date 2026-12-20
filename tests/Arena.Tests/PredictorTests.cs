@@ -139,6 +139,34 @@ public class PredictorTests
     }
 
     [Fact]
+    public void WhileDead_InputsAndReplaysDontMove()
+    {
+        var predictor = new Predictor();
+        predictor.Reset(Start);
+        predictor.Frozen = true;
+        predictor.ApplyInput(1, InputFlags.Right);
+        predictor.ApplyInput(2, InputFlags.Right);
+        Assert.Equal(Start, predictor.Position);
+
+        predictor.Reconcile(Start, lastAppliedSequence: 1);
+        Assert.Equal(Start, predictor.Position);
+        Assert.Equal(0, predictor.Corrections);
+    }
+
+    [Fact]
+    public void Respawning_JumpsStraightThere_WithoutCountingAsAnError()
+    {
+        var predictor = PredictorAfter([InputFlags.Right]);
+        var spawn = new Vector2(6f, 0f);
+
+        predictor.Reconcile(spawn, lastAppliedSequence: 1, expectedJump: true);
+
+        Assert.Equal(spawn, predictor.Position);
+        Assert.Equal(spawn, predictor.DrawPosition(0.5f));
+        Assert.Equal(0, predictor.Corrections);
+    }
+
+    [Fact]
     public void Clear_ForgetsEverything()
     {
         var predictor = PredictorAfter([InputFlags.Up]);

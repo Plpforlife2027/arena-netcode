@@ -77,7 +77,7 @@ public sealed class GameServer(World world, ITransport transport, Action<string>
         }
     }
 
-    /// <summary>Runs game steps, then tells every joined client where everyone is.</summary>
+    /// <summary>Runs game steps, then tells every joined client about shots and where everyone is.</summary>
     public void Update(int steps)
     {
         if (steps <= 0)
@@ -88,8 +88,18 @@ public sealed class GameServer(World world, ITransport transport, Action<string>
 
         KickClientsThatNeverJoined();
 
+        // Shots are rare and each one matters to someone, so they go reliably.
+        foreach (var shot in world.TakeShots())
+        {
+            var message = new Shot((uint)shot.Tick, shot.ShooterId, shot.From, shot.To, shot.HitPlayerId);
+            Broadcast(Packets.Encode(message), Delivery.Reliable);
+            if (shot.HitPlayerId != 0)
+                _log($"player {shot.ShooterId} hit player {shot.HitPlayerId}");
+        }
+
         var players = world.Players
-            .Select(p => new PlayerState(p.Id, p.Position, p.LastInputSequence))
+            .Select(p => new PlayerState(p.Id, p.Position, p.LastInputSequence,
+                (byte)p.Health, (ushort)Math.Min(p.Kills, ushort.MaxValue)))
             .ToArray();
         Broadcast(Packets.Encode(new WorldUpdate((uint)world.Tick, players)), Delivery.LatestOnly);
     }

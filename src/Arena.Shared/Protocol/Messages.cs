@@ -16,6 +16,7 @@ namespace Arena.Shared.Protocol
         JoinRejected = 11,
         WorldUpdate = 12,
         PlayerLeft = 13,
+        Shot = 14,
     }
 
     public enum RejectReason : byte
@@ -61,17 +62,23 @@ namespace Arena.Shared.Protocol
         /// <summary>Inputs carried per packet: the newest and up to 4 before it.</summary>
         public const int MaxInputs = 5;
 
-        private readonly InputFlags[] _inputs;
+        private readonly PlayerInput[] _inputs;
 
-        /// <summary>A single input.</summary>
-        public InputMessage(uint sequence, InputFlags input)
-            : this(sequence, new[] { input })
+        /// <summary>A single input of keys only.</summary>
+        public InputMessage(uint sequence, InputFlags keys)
+            : this(sequence, new[] { new PlayerInput(keys) })
+        {
+        }
+
+        /// <summary>Several inputs of keys only, newest first.</summary>
+        public InputMessage(uint sequence, IReadOnlyList<InputFlags> newestFirst)
+            : this(sequence, ToInputs(newestFirst))
         {
         }
 
         /// <param name="sequence">Sequence number of the newest input.</param>
         /// <param name="newestFirst">Inputs for <paramref name="sequence"/>, sequence - 1, and so on.</param>
-        public InputMessage(uint sequence, IReadOnlyList<InputFlags> newestFirst)
+        public InputMessage(uint sequence, IReadOnlyList<PlayerInput> newestFirst)
         {
             if (newestFirst.Count < 1 || newestFirst.Count > MaxInputs)
                 throw new ArgumentOutOfRangeException(nameof(newestFirst), $"Must hold 1 to {MaxInputs} inputs.");
@@ -79,7 +86,7 @@ namespace Arena.Shared.Protocol
                 throw new ArgumentOutOfRangeException(nameof(newestFirst), "Sequence numbers start at 1.");
 
             Sequence = sequence;
-            _inputs = new InputFlags[newestFirst.Count];
+            _inputs = new PlayerInput[newestFirst.Count];
             for (int i = 0; i < _inputs.Length; i++)
                 _inputs[i] = newestFirst[i];
         }
@@ -87,11 +94,11 @@ namespace Arena.Shared.Protocol
         /// <summary>Sequence number of the newest input.</summary>
         public uint Sequence { get; }
 
-        /// <summary>The newest input.</summary>
-        public InputFlags Input => _inputs[0];
+        /// <summary>Keys held for the newest input.</summary>
+        public InputFlags Input => _inputs[0].Keys;
 
         /// <summary>Inputs newest first: index i belongs to sequence number <c>Sequence - i</c>.</summary>
-        public IReadOnlyList<InputFlags> Inputs => _inputs;
+        public IReadOnlyList<PlayerInput> Inputs => _inputs;
 
         public MessageType Type => MessageType.Input;
 
@@ -100,7 +107,16 @@ namespace Arena.Shared.Protocol
             writer.WriteUInt32(Sequence);
             writer.WriteByte((byte)_inputs.Length);
             foreach (var input in _inputs)
-                writer.WriteByte((byte)input);
+            {
+                writer.WriteByte((byte)input.Keys);
+
+                // Aim and view time only matter for a shot, so only shots pay for them.
+                if (input.Fire)
+                {
+                    writer.WriteUInt16(input.Aim);
+                    writer.WriteUInt32(input.ViewTime);
+                }
+            }
         }
 
         internal static bool TryRead(ref PacketReader reader, out InputMessage? message)
@@ -109,15 +125,31 @@ namespace Arena.Shared.Protocol
             if (!reader.TryReadUInt32(out uint sequence)) return false;
             if (!reader.TryReadByte(out byte count) || count < 1 || count > MaxInputs || count > sequence) return false;
 
-            var inputs = new InputFlags[count];
+            var inputs = new PlayerInput[count];
             for (int i = 0; i < count; i++)
             {
-                if (!reader.TryReadByte(out byte input)) return false;
-                inputs[i] = (InputFlags)input;
+                if (!reader.TryReadByte(out byte keys)) return false;
+                ushort aim = 0;
+                uint viewTime = 0;
+                if ((keys & (byte)InputFlags.Fire) != 0)
+                {
+                    if (!reader.TryReadUInt16(out aim)) return false;
+                    if (!reader.TryReadUInt32(out viewTime)) return false;
+                }
+
+                inputs[i] = new PlayerInput((InputFlags)keys, aim, viewTime);
             }
 
             message = new InputMessage(sequence, inputs);
             return true;
+        }
+
+        private static PlayerInput[] ToInputs(IReadOnlyList<InputFlags> keys)
+        {
+            var inputs = new PlayerInput[keys.Count];
+            for (int i = 0; i < inputs.Length; i++)
+                inputs[i] = new PlayerInput(keys[i]);
+            return inputs;
         }
     }
 
@@ -173,15 +205,24 @@ namespace Arena.Shared.Protocol
     /// <summary>One player's state inside a world update.</summary>
     public readonly struct PlayerState : IEquatable<PlayerState>
     {
-        public PlayerState(int id, Vector2 position, uint lastInputSequence)
+        public PlayerState(int id, Vector2 position, uint lastInputSequence, byte health = Combat.MaxHealth, ushort kills = 0)
         {
             Id = id;
             Position = position;
             LastInputSequence = lastInputSequence;
+            Health = health;
+            Kills = kills;
         }
 
         public int Id { get; }
         public Vector2 Position { get; }
+
+        /// <summary>0 means dead and waiting to come back.</summary>
+        public byte Health { get; }
+
+        public ushort Kills { get; }
+
+        public bool IsAlive => Health > 0;
 
         /// <summary>
         /// The newest input the server has applied for this player. The player's own
@@ -190,10 +231,11 @@ namespace Arena.Shared.Protocol
         public uint LastInputSequence { get; }
 
         public bool Equals(PlayerState other) =>
-            Id == other.Id && Position == other.Position && LastInputSequence == other.LastInputSequence;
+            Id == other.Id && Position == other.Position && LastInputSequence == other.LastInputSequence &&
+            Health == other.Health && Kills == other.Kills;
 
         public override bool Equals(object? obj) => obj is PlayerState other && Equals(other);
-        public override int GetHashCode() => HashCode.Combine(Id, Position, LastInputSequence);
+        public override int GetHashCode() => HashCode.Combine(Id, Position, LastInputSequence, Health, Kills);
     }
 
     /// <summary>Everyone's position at one server tick. Sent every tick.</summary>
@@ -222,6 +264,8 @@ namespace Arena.Shared.Protocol
                 writer.WriteFloat(p.Position.X);
                 writer.WriteFloat(p.Position.Y);
                 writer.WriteUInt32(p.LastInputSequence);
+                writer.WriteByte(p.Health);
+                writer.WriteUInt16(p.Kills);
             }
         }
 
@@ -238,10 +282,64 @@ namespace Arena.Shared.Protocol
                 if (!reader.TryReadFiniteFloat(out float x)) return false;
                 if (!reader.TryReadFiniteFloat(out float y)) return false;
                 if (!reader.TryReadUInt32(out uint lastInput)) return false;
-                players[i] = new PlayerState(id, new Vector2(x, y), lastInput);
+                if (!reader.TryReadByte(out byte health) || health > Combat.MaxHealth) return false;
+                if (!reader.TryReadUInt16(out ushort kills)) return false;
+                players[i] = new PlayerState(id, new Vector2(x, y), lastInput, health, kills);
             }
 
             message = new WorldUpdate(tick, players);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Someone fired. Sent reliably to everyone so they can draw the shot and,
+    /// for the shooter, confirm a hit. Damage itself shows up as health in world updates.
+    /// </summary>
+    public sealed class Shot : IMessage
+    {
+        public Shot(uint tick, int shooterId, Vector2 from, Vector2 to, int hitPlayerId)
+        {
+            Tick = tick;
+            ShooterId = shooterId;
+            From = from;
+            To = to;
+            HitPlayerId = hitPlayerId;
+        }
+
+        /// <summary>The server tick the shooter's position belongs to, for drawing it at the right moment.</summary>
+        public uint Tick { get; }
+        public int ShooterId { get; }
+        public Vector2 From { get; }
+
+        /// <summary>Where the shot stopped: the player it hit, or its full range.</summary>
+        public Vector2 To { get; }
+
+        /// <summary>The player hit, or 0 for a miss.</summary>
+        public int HitPlayerId { get; }
+
+        public MessageType Type => MessageType.Shot;
+
+        public void WriteBody(PacketWriter writer)
+        {
+            writer.WriteUInt32(Tick);
+            writer.WriteInt32(ShooterId);
+            writer.WriteFloat(From.X);
+            writer.WriteFloat(From.Y);
+            writer.WriteFloat(To.X);
+            writer.WriteFloat(To.Y);
+            writer.WriteInt32(HitPlayerId);
+        }
+
+        internal static bool TryRead(ref PacketReader reader, out Shot? message)
+        {
+            message = null;
+            if (!reader.TryReadUInt32(out uint tick)) return false;
+            if (!reader.TryReadInt32(out int shooter) || shooter <= 0) return false;
+            if (!reader.TryReadFiniteFloat(out float fromX) || !reader.TryReadFiniteFloat(out float fromY)) return false;
+            if (!reader.TryReadFiniteFloat(out float toX) || !reader.TryReadFiniteFloat(out float toY)) return false;
+            if (!reader.TryReadInt32(out int hit) || hit < 0) return false;
+            message = new Shot(tick, shooter, new Vector2(fromX, fromY), new Vector2(toX, toY), hit);
             return true;
         }
     }
