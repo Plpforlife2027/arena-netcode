@@ -17,6 +17,12 @@ public sealed class JoinRules
     /// <summary>The clock for token expiry; tests replace it.</summary>
     public Func<long> UnixNow { get; init; } = () => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
+    /// <summary>
+    /// Matchmaking servers only let in players the matchmaker sent there (see
+    /// <see cref="GameServer.OfferReservations"/>). No guests.
+    /// </summary>
+    public bool MatchmakingOnly { get; init; }
+
     /// <summary>No accounts: anyone can join, as "Guest N".</summary>
     public static JoinRules GuestsOnly { get; } = new();
 }

@@ -366,6 +366,7 @@ namespace Arena.Client
             Shared.Protocol.RejectReason.LoginRequired => "This server needs you to log in.",
             Shared.Protocol.RejectReason.BadToken => "Your log-in has expired or isn't valid here. Please log in again.",
             Shared.Protocol.RejectReason.LoggedInElsewhere => "Your account joined the game from somewhere else.",
+            Shared.Protocol.RejectReason.NotReserved => "This server is for matchmaking. Use Find match to get a seat.",
             _ => $"The server refused to let us in ({reason}).",
         };
 

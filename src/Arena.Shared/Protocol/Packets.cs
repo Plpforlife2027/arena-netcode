@@ -6,7 +6,7 @@ namespace Arena.Shared.Protocol
     public static class Packets
     {
         /// <summary>Bump this whenever any message layout changes.</summary>
-        public const ushort ProtocolVersion = 5;
+        public const ushort ProtocolVersion = 6;
 
         /// <summary>Anything bigger can't be a valid message, so it's dropped unread.</summary>
         public const int MaxPacketSize = 512;

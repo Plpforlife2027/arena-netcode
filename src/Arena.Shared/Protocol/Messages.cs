@@ -48,6 +48,9 @@ namespace Arena.Shared.Protocol
 
         /// <summary>Sent to the old connection when the same account joins again from somewhere else.</summary>
         LoggedInElsewhere = 5,
+
+        /// <summary>A matchmaking server only lets in players the matchmaker sent there.</summary>
+        NotReserved = 6,
     }
 
     /// <summary>A message that can be turned into bytes.</summary>

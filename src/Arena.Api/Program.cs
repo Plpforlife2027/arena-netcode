@@ -5,8 +5,8 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
-// The web service for everything outside a match: accounts now; matchmaking,
-// match results and the leaderboard later. Players use it through HTTP; the
+// The web service for everything outside a match: accounts, matchmaking,
+// match results, and the leaderboard later. Players use it through HTTP; the
 // game server trusts the tokens it signs without calling it.
 
 var builder = WebApplication.CreateBuilder(args);
@@ -25,6 +25,9 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(sp => new PasswordHasher(sp.GetRequiredService<IOptions<AuthOptions>>().Value.PasswordIterations));
 builder.Services.AddSingleton<TokenService>();
 builder.Services.AddSingleton<LoginThrottle>();
+builder.Services.AddOptions<MatchmakingOptions>().BindConfiguration(MatchmakingOptions.Section);
+builder.Services.AddSingleton<Matchmaker>();
+builder.Services.AddHostedService<MatchmakerLoop>();
 
 // Read the connection string when the database is first used, not now, so
 // tests (and later Docker) can supply their own.
@@ -71,6 +74,7 @@ app.UseRateLimiter();
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapAccountEndpoints();
 app.MapMatchEndpoints();
+app.MapMatchmakingEndpoints();
 
 app.Run();
 

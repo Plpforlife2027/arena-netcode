@@ -9,7 +9,9 @@ send input, and code that hides network lag.
 > own player responds instantly thanks to client-side prediction, and you can
 > shoot each other, with hits judged by what the shooter saw (lag
 > compensation). Step 3 is under way: players log in through a web service,
-> play timed matches, and every result is stored. Next: matchmaking.
+> play timed matches, and every result is stored. A matchmaker groups players
+> who search at the same time and sends them to a free game server. Next:
+> ratings and a leaderboard.
 
 ![Two players in the arena; your own player has a white ring](docs/two-clients.png)
 
@@ -202,6 +204,9 @@ PostgreSQL with Docker in step 4).
 | `GET /accounts/{username}/matches` | That player's newest matches |
 | `GET /matches`, `GET /matches/{id}` | The newest matches; one match, best score first |
 | `POST /matches` | Game servers only (`X-Server-Key` header): stores a finished match |
+| `POST /queue`, `GET /queue`, `DELETE /queue` | Logged in: start searching for a match, ask how it's going (about once a second), stop |
+| `GET /servers` | The game servers checked in, with players and match phase |
+| `POST /servers/heartbeat` | Game servers only: "I'm alive, this is who's here"; the answer lists seats to hold |
 
 How it's kept safe:
 
@@ -287,6 +292,54 @@ server key. That key can only report matches, not sign log-in tokens.
   times, and no player listed twice. Guests have no account, so they're only
   counted.
 
+## Matchmaking
+
+After logging in, players see a lobby: **Find match**, or play on a chosen
+server directly.
+
+![Searching for a match](docs/lobby-searching.png)
+
+The matchmaker ([`Matchmaker.cs`](src/Arena.Api/Matchmaker.cs)) lives in the
+web service and runs four times a second:
+
+- **Groups:** a full group of 4 goes at once. Two or three players go once
+  the longest-waiting one has waited 5 seconds, since more might come. A
+  lone player is never started alone.
+- **Fair groups:** the longest-waiting player sets a rating range (±100 to
+  start), and only players inside it join their group. The range grows by
+  25 a second, so someone nobody is close to still gets a game. Everyone is
+  rated 1000 until part 5 adds Elo ratings, so for now this has no effect in
+  play, but the tests cover it.
+- **Servers:** each group gets an empty game server of its own, so its match
+  starts from zero. With no free server, everyone keeps waiting.
+
+**Game servers check in.** A server started with `--matchmaking` tells the web
+service every 2 seconds that it's alive and who is on it
+([`MatchmakingHeartbeat`](src/Arena.Server/MatchmakingHeartbeat.cs)). The
+answer lists the players sent there, and the server holds their seats: it
+lets in only them (plus anyone already playing who reconnects).
+
+- A player is told where to go only after the server has confirmed it is
+  holding their seat. So the game never connects before the server knows to
+  let them in.
+- A group arrives over a second or so. The server waits for all of them
+  before starting the match (at most 10 seconds), so nobody joins a match
+  already under way.
+- The check-ins run on their own task, like match reports. The game loop
+  reads nothing from the network, and the task reads only a snapshot the
+  game publishes after each update.
+
+**When things go wrong.** Everything here lives in memory, because it all
+lasts seconds:
+
+- A server that misses check-ins for 10 seconds is dropped, and the players
+  sent there search again.
+- A seat nobody claims within 30 seconds is given up.
+- A player whose game stops asking for news (it was closed) leaves the queue
+  after 15 seconds.
+- If the web service restarts, searching players simply join the queue
+  again on their next question.
+
 ## Network protocol
 
 UDP via [LiteNetLib](https://github.com/RevenantX/LiteNetLib). Messages are
@@ -297,7 +350,7 @@ hand-written binary, little-endian; the first byte is the message type.
 | JoinRequest | client → server | reliable | protocol version, log-in token (empty for a guest) | 4 B + token (about 90 B) |
 | Input | client → server | unreliable, 30/s | newest sequence number, keys held for that tick and up to 4 before it; aim and view time for ticks that fire | 7–11 B, +6 per firing tick |
 | Welcome | server → client | reliable | your player id, tick rate | 6 B |
-| JoinRejected | server → client | with disconnect | reason (full, wrong version, log-in required, bad token, logged in elsewhere) | 2 B |
+| JoinRejected | server → client | with disconnect | reason (full, wrong version, log-in required, bad token, logged in elsewhere, no matchmaking seat) | 2 B |
 | WorldUpdate | server → client | latest only, 30/s | tick, each player's id, position, last input applied, health, kills | 6 + 19 per player |
 | Shot | server → client | reliable | tick, shooter, start and end of the shot line, who was hit | 29 B |
 | PlayerInfo | server → client | reliable, once per player | player id, name, whether a guest | 7 B + name |
@@ -325,7 +378,7 @@ doesn't join within 5 seconds. It listens only on this PC unless started with
 | `src/Arena.Server` | Console app that runs the game. `GameServer` holds the logic; `LiteNetTransport` is the only part that touches the network |
 | `src/Arena.LagProxy` | Tool that adds ping, jitter and packet loss between clients and the server |
 | `src/Arena.Api` | Web service for accounts (ASP.NET Core, EF Core, SQLite). Later also matchmaking and the leaderboard |
-| `tests/Arena.Tests` | 312 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy, and the web service running in memory with its own database. Real-network tests run one at a time so their timings stay accurate |
+| `tests/Arena.Tests` | 339 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy, and the web service running in memory with its own database. Real-network tests run one at a time so their timings stay accurate |
 
 ## Run it
 
@@ -367,6 +420,19 @@ database file (`src/Arena.Api/arena.db`) is made on first start. If an older
 copy is missing tables added since, delete it. (EF Core migrations, which
 update a database in place, come with PostgreSQL in step 4.)
 
+**Matchmaking.** With both keys set, start one or more game servers with
+`--matchmaking`, each on its own port:
+
+```powershell
+dotnet run --project src/Arena.Server -- 9050 --api http://localhost:5080 --matchmaking --name Arena-1
+dotnet run --project src/Arena.Server -- 9051 --api http://localhost:5080 --matchmaking --name Arena-2
+```
+
+They appear at `http://localhost:5080/servers`. Log in from two or more game
+windows and press **Find match**. A matchmaking server turns away anyone the
+matchmaker didn't send, guests included. For servers on other machines, add
+`--public` and `--address <IP or host name players can reach>`.
+
 **Play it.** `dotnet build` also copies the client libraries into the Unity
 project, so build once before opening it.
 
@@ -376,9 +442,10 @@ project, so build once before opening it.
 3. Start a second copy to see two players. Move with WASD or the arrow keys,
    aim with the mouse, and click or hold Space to shoot.
 
-In game, **P** toggles prediction, **T** toggles smoothing and **L** logs out.
+In game, **P** toggles prediction, **T** toggles smoothing, **M** goes back to
+the lobby and **L** logs out.
 
-A built copy also accepts `-server host:port`, `-api http://host:5080`, `-guest`, `-prediction off` and `-smoothing off`, plus
+A built copy also accepts `-server host:port`, `-api http://host:5080`, `-guest`, `-findMatch`, `-prediction off` and `-smoothing off`, plus
 `-user name -password pw` (add `-createAccount` to make it first; for test accounts only, as other programs can see command lines),
 `-autoMove right` (or `patrol`), `-autoFire` (aim at the nearest player and keep shooting), `-quitAfter 8` and `-screenshot shot.png` for
 testing without a keyboard. Each copy logs a smoothness report every second.
@@ -397,7 +464,7 @@ testing without a keyboard. Each copy logs a smoothness report every second.
   - [x] Part 1: accounts web service (sign-up, log-in, signed tokens)
   - [x] Part 2: game server checks tokens; log-in screen in Unity
   - [x] Part 3: timed matches, results reported to the web service
-  - [ ] Part 4: matchmaking queue
+  - [x] Part 4: matchmaking queue
   - [ ] Part 5: skill ratings and leaderboard
   - [ ] Part 6: React stats website
 - [ ] Step 4: deploy and load test

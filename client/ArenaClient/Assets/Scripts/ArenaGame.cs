@@ -22,9 +22,11 @@ using UnityEngine.InputSystem;
 ///   -autoFire                aim at the nearest other player and keep firing
 ///   -api http://127.0.0.1:5080  the account web service
 ///   -guest                   skip the log-in screen and join as a guest
+///   -findMatch               after logging in, search for a match straight away
 ///   -user name -password pw  log in without typing (testing only: a password on the
 ///                            command line can be seen by other programs); add
-///                            -createAccount to make the account first
+///                            -createAccount to make the account first. Without
+///                            -findMatch it joins -server directly, skipping the lobby
 /// </summary>
 public sealed class ArenaGame : MonoBehaviour
 {
@@ -56,6 +58,13 @@ public sealed class ArenaGame : MonoBehaviour
     private string _autoUser, _autoPassword;
     private bool _autoCreateAccount;
 
+    // The lobby, between logging in and playing; and the server being played on.
+    private LobbyScreen _lobby;
+    private bool _showLobby;
+    private bool _findMatch;
+    private string _playHost;
+    private int _playPort;
+
     private void Awake()
     {
         Application.runInBackground = true; // Keep playing when another window has focus.
@@ -64,6 +73,10 @@ public sealed class ArenaGame : MonoBehaviour
         ArenaWalls.Create(transform);
 
         _login = new LoginScreen(this, new AccountService(apiUrl), OnLoggedIn, PlayAsGuest);
+        _lobby = new LobbyScreen(this, apiUrl, OnMatched, () => Play(serverHost, serverPort), () => LogOut())
+        {
+            DirectServer = $"{serverHost}:{serverPort}",
+        };
         if (_guest)
             PlayAsGuest();
         else if (_autoUser != null)
@@ -83,7 +96,46 @@ public sealed class ArenaGame : MonoBehaviour
         _token = token;
         _username = username;
         _showLogin = false;
+        _lobby.SetToken(token);
+        _lobby.Username = username;
+
+        if (_autoUser != null && !_findMatch)
+        {
+            Play(serverHost, serverPort); // Testing shortcut: straight in.
+            return;
+        }
+
+        _showLobby = true;
+        if (_findMatch)
+            _lobby.FindMatch();
+    }
+
+    private void OnMatched(string host, int port)
+    {
+        _showLobby = false;
+        Play(host, port);
+    }
+
+    private void Play(string host, int port)
+    {
+        _showLobby = false;
+        _playHost = host;
+        _playPort = port;
         StartClient();
+    }
+
+    /// <summary>Leaves the game (if in one) for the lobby; guests have no lobby, so they log out.</summary>
+    private void BackToLobby(string message = null)
+    {
+        if (_username == null)
+        {
+            LogOut(message);
+            return;
+        }
+
+        StopClient();
+        _showLobby = true;
+        _lobby.Message = message;
     }
 
     private void PlayAsGuest()
@@ -91,12 +143,14 @@ public sealed class ArenaGame : MonoBehaviour
         _token = "";
         _username = null;
         _showLogin = false;
-        StartClient();
+        Play(serverHost, serverPort);
     }
 
     /// <summary>Back to the log-in screen, forgetting the token.</summary>
     private void LogOut(string message = null)
     {
+        _lobby.Cancel();
+        _showLobby = false;
         StopClient();
         _token = "";
         _username = null;
@@ -107,7 +161,7 @@ public sealed class ArenaGame : MonoBehaviour
     private void Update()
     {
         HandleTestTimers();
-        if (_showLogin || _client == null)
+        if (_showLogin || _showLobby || _client == null)
             return;
 
         if (_client.Status == ClientStatus.Rejected &&
@@ -120,6 +174,13 @@ public sealed class ArenaGame : MonoBehaviour
             return;
         }
 
+        if (_client.Status == ClientStatus.Rejected && _client.RejectReason == Arena.Shared.Protocol.RejectReason.NotReserved)
+        {
+            Debug.Log($"[Arena] status: {_client.Status} ({_client.DisconnectReason})");
+            BackToLobby(_client.DisconnectReason);
+            return;
+        }
+
         if (_client.Status == ClientStatus.Disconnected || _client.Status == ClientStatus.Rejected)
         {
             if (WasPressed(KeyR))
@@ -129,6 +190,12 @@ public sealed class ArenaGame : MonoBehaviour
         if (WasPressed(KeyL))
         {
             LogOut();
+            return;
+        }
+
+        if (WasPressed(KeyM))
+        {
+            BackToLobby();
             return;
         }
 
@@ -179,8 +246,8 @@ public sealed class ArenaGame : MonoBehaviour
         _client.HitConfirmed += OnHitConfirmed;
         _client.MatchEnded += results => Debug.Log("[Arena] match over: " + string.Join(", ",
             System.Linq.Enumerable.Select(results.Rows, r => $"{r.Name} {r.Kills}/{r.Deaths}{(r.LeftEarly ? " (left)" : "")}")));
-        _client.Connect(serverHost, serverPort, _token);
-        Debug.Log($"[Arena] connecting to {serverHost}:{serverPort} as {(_username ?? "a guest")}");
+        _client.Connect(_playHost, _playPort, _token);
+        Debug.Log($"[Arena] connecting to {_playHost}:{_playPort} as {(_username ?? "a guest")}");
     }
 
     private void StopClient()
@@ -325,16 +392,16 @@ public sealed class ArenaGame : MonoBehaviour
     }
 
     // Works with either Unity input setting: the new Input System or the old Input Manager.
-    private const int KeyW = 0, KeyA = 1, KeyS = 2, KeyD = 3, KeyUp = 4, KeyDown = 5, KeyLeft = 6, KeyRight = 7, KeyR = 8, KeyT = 9, KeyP = 10, KeySpace = 11, KeyL = 12;
+    private const int KeyW = 0, KeyA = 1, KeyS = 2, KeyD = 3, KeyUp = 4, KeyDown = 5, KeyLeft = 6, KeyRight = 7, KeyR = 8, KeyT = 9, KeyP = 10, KeySpace = 11, KeyL = 12, KeyM = 13;
 
 #if ENABLE_INPUT_SYSTEM
-    private static readonly Key[] Keys = { Key.W, Key.A, Key.S, Key.D, Key.UpArrow, Key.DownArrow, Key.LeftArrow, Key.RightArrow, Key.R, Key.T, Key.P, Key.Space, Key.L };
+    private static readonly Key[] Keys = { Key.W, Key.A, Key.S, Key.D, Key.UpArrow, Key.DownArrow, Key.LeftArrow, Key.RightArrow, Key.R, Key.T, Key.P, Key.Space, Key.L, Key.M };
     private static bool IsHeld(int key) => Keyboard.current != null && Keyboard.current[Keys[key]].isPressed;
     private static bool WasPressed(int key) => Keyboard.current != null && Keyboard.current[Keys[key]].wasPressedThisFrame;
     private static bool MouseHeld() => Mouse.current != null && Mouse.current.leftButton.isPressed;
     private static Vector3 MousePosition() => Mouse.current != null ? (Vector3)Mouse.current.position.ReadValue() : Vector3.zero;
 #else
-    private static readonly KeyCode[] Keys = { KeyCode.W, KeyCode.A, KeyCode.S, KeyCode.D, KeyCode.UpArrow, KeyCode.DownArrow, KeyCode.LeftArrow, KeyCode.RightArrow, KeyCode.R, KeyCode.T, KeyCode.P, KeyCode.Space, KeyCode.L };
+    private static readonly KeyCode[] Keys = { KeyCode.W, KeyCode.A, KeyCode.S, KeyCode.D, KeyCode.UpArrow, KeyCode.DownArrow, KeyCode.LeftArrow, KeyCode.RightArrow, KeyCode.R, KeyCode.T, KeyCode.P, KeyCode.Space, KeyCode.L, KeyCode.M };
     private static bool IsHeld(int key) => Input.GetKey(Keys[key]);
     private static bool WasPressed(int key) => Input.GetKeyDown(Keys[key]);
     private static bool MouseHeld() => Input.GetMouseButton(0);
@@ -398,6 +465,10 @@ public sealed class ArenaGame : MonoBehaviour
 
                 case "-password":
                     _autoPassword = value;
+                    break;
+
+                case "-findMatch":
+                    _findMatch = true;
                     break;
 
                 case "-createAccount":
@@ -468,17 +539,24 @@ public sealed class ArenaGame : MonoBehaviour
             return;
         }
 
+        if (_showLobby)
+        {
+            _lobby.Draw();
+            return;
+        }
+
         if (_client == null)
             return;
 
-        _statusStyle ??= new GUIStyle(GUI.skin.label) { fontSize = 18, normal = { textColor = Color.white } };
+        // Rich text for a smaller key-help line. Names are letters, digits and _, so they can't inject tags.
+        _statusStyle ??= new GUIStyle(GUI.skin.label) { fontSize = 18, richText = true, normal = { textColor = Color.white } };
 
         string text = _client.Status switch
         {
-            ClientStatus.Connecting => $"Connecting to {serverHost}:{serverPort}...",
+            ClientStatus.Connecting => $"Connecting to {_playHost}:{_playPort}...",
             ClientStatus.Joining => "Joining...",
             ClientStatus.Joined => $"{(_client.LocalPlayerId is int me ? _client.NameOf(me) : "")}  |  {MatchText()}  |  health {_client.LocalHealth}  |  kills {LocalKills}  |  ping {_client.PingMs} ms\n" +
-                                   $"WASD + mouse  |  prediction {(_prediction ? "on" : "off")} (P)  |  smoothing {(_smoothing ? "on" : "off")} (T)  |  log out (L)",
+                                   $"<size=15>WASD + mouse  |  prediction {(_prediction ? "on" : "off")} (P)  |  smoothing {(_smoothing ? "on" : "off")} (T)  |  {(_username != null ? "lobby (M)  |  " : "")}log out (L)</size>",
             _ => $"{_client.DisconnectReason}  Press R to try again, or L to log out.",
         };
 

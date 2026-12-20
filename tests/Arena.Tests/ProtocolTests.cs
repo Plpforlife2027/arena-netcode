@@ -24,6 +24,7 @@ public class ProtocolTests
         new PlayerInfo(3, "Benny_Lizardo", isGuest: false),
         new PlayerInfo(12, "Guest 12", isGuest: true),
         new JoinRejected(RejectReason.LoggedInElsewhere),
+        new JoinRejected(RejectReason.NotReserved),
         new MatchState(MatchPhase.Playing, 5400),
         new MatchState(MatchPhase.Waiting, 0),
         new MatchResults([new ResultRow(1, "Benny", 3, 1, false, false), new ResultRow(2, "Guest 2", 0, 3, true, true)]),

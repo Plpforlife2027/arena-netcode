@@ -40,6 +40,50 @@ public sealed class GameServer(
 
     public MatchDirector Match => _match;
 
+    // Matchmaking. The check-in task runs on another thread, so it never
+    // touches the game directly: it reads a snapshot the game publishes
+    // after each update, and hands reservations over to be picked up there.
+    private HashSet<int> _reserved = [];
+    private HashSet<int>? _offeredReservations;
+    private ServerStatus _status = new(MatchPhase.Waiting, [], 0);
+
+    /// <summary>Who is here, as of the last update. Safe to read from any thread.</summary>
+    public ServerStatus Status => Volatile.Read(ref _status);
+
+    /// <summary>
+    /// The accounts the matchmaker is holding seats for here. Safe to call from
+    /// any thread; takes effect at the next update. Replaces the earlier list.
+    /// </summary>
+    public void OfferReservations(IEnumerable<int> accountIds) =>
+        Interlocked.Exchange(ref _offeredReservations, accountIds.ToHashSet());
+
+    /// <summary>The seats being held right now (game thread).</summary>
+    public IReadOnlyCollection<int> Reserved => _reserved;
+
+    /// <summary>How long a matchmaking server waits for the rest of a group before starting anyway (10 s).</summary>
+    public const int GroupWaitTicks = GameConstants.TickRate * 10;
+
+    private long? _waitingSinceTick;
+
+    /// <summary>
+    /// A group arrives over a second or so. Starting when the first two are in
+    /// would drop the rest into a match already under way, so wait for
+    /// everyone, but not forever: someone may never come.
+    /// </summary>
+    private void UpdateStartHold()
+    {
+        if (_match.Phase != MatchPhase.Waiting || world.Players.Count == 0)
+        {
+            _waitingSinceTick = null;
+            _match.HoldStart = false;
+            return;
+        }
+
+        _waitingSinceTick ??= world.Tick;
+        bool someoneMissing = _reserved.Any(id => !_connections.Values.Any(c => c.AccountId == id && c.PlayerId is not null));
+        _match.HoldStart = _rules.MatchmakingOnly && someoneMissing && world.Tick - _waitingSinceTick < GroupWaitTicks;
+    }
+
     public World World => world;
     public int ConnectionCount => _connections.Count;
 
@@ -96,11 +140,15 @@ public sealed class GameServer(
     /// <summary>Runs game steps, then tells every joined client about shots and where everyone is.</summary>
     public void Update(int steps)
     {
+        if (Interlocked.Exchange(ref _offeredReservations, null) is { } offered)
+            _reserved = offered;
+
         if (steps <= 0)
             return;
 
         for (int i = 0; i < steps; i++)
         {
+            UpdateStartHold();
             world.Step();
             if (_match.AfterStep(out var finished))
                 OnMatchPhaseChanged(finished);
@@ -122,6 +170,15 @@ public sealed class GameServer(
                 (byte)p.Health, (ushort)Math.Min(p.Kills, ushort.MaxValue)))
             .ToArray();
         Broadcast(Packets.Encode(new WorldUpdate((uint)world.Tick, players)), Delivery.LatestOnly);
+
+        PublishStatus();
+    }
+
+    private void PublishStatus()
+    {
+        var joined = _connections.Values.Where(c => c.PlayerId is not null).ToList();
+        var accounts = joined.Where(c => c.AccountId is not null).Select(c => c.AccountId!.Value).ToArray();
+        Volatile.Write(ref _status, new ServerStatus(_match.Phase, accounts, joined.Count - accounts.Length));
     }
 
     private void HandleJoin(int connectionId, Connection connection, JoinRequest join)
@@ -149,6 +206,15 @@ public sealed class GameServer(
         else if (_rules.TokenKey is not null && !_rules.AllowGuests)
         {
             Reject(connectionId, RejectReason.LoginRequired);
+            return;
+        }
+
+        // A matchmaking server takes only the players sent here, plus anyone
+        // already playing who reconnects (their old connection is replaced below).
+        if (_rules.MatchmakingOnly && (account is not TokenClaims sent ||
+            (!_reserved.Contains(sent.AccountId) && !_connections.Values.Any(c => c.AccountId == sent.AccountId))))
+        {
+            Reject(connectionId, RejectReason.NotReserved);
             return;
         }
 
@@ -268,3 +334,6 @@ public sealed class GameServer(
         }
     }
 }
+
+/// <summary>What the matchmaker is told about a server: its match phase and who is on it.</summary>
+public sealed record ServerStatus(MatchPhase Phase, IReadOnlyList<int> AccountIds, int GuestCount);

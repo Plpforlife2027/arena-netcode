@@ -53,6 +53,12 @@ public sealed class MatchDirector(World world, MatchRules? rules = null, Func<Da
 
     public MatchPhase Phase { get; private set; } = MatchPhase.Waiting;
 
+    /// <summary>
+    /// While set, a waiting server doesn't start a match even with enough
+    /// players: a matchmaking server waits for the rest of its group.
+    /// </summary>
+    public bool HoldStart { get; set; }
+
     /// <summary>The tick the current phase ends on (0 while waiting).</summary>
     public long PhaseEndsAtTick { get; private set; }
 
@@ -88,7 +94,7 @@ public sealed class MatchDirector(World world, MatchRules? rules = null, Func<Da
 
         switch (Phase)
         {
-            case MatchPhase.Waiting when players >= _rules.MinPlayers:
+            case MatchPhase.Waiting when players >= _rules.MinPlayers && !HoldStart:
                 StartMatch();
                 return true;
 

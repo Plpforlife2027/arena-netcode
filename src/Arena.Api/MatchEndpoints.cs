@@ -37,7 +37,7 @@ public static class MatchEndpoints
     /// Both sides are hashed before comparing, so the comparison takes the same
     /// time whatever is sent, and keys of any length compare safely.
     /// </summary>
-    private static async ValueTask<object?> RequireServerKey(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+    internal static async ValueTask<object?> RequireServerKey(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {
         var http = context.HttpContext;
         string? expected = http.RequestServices.GetRequiredService<IOptions<AuthOptions>>().Value.ServerKey;
