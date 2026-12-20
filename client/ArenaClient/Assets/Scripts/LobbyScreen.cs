@@ -26,6 +26,28 @@ public sealed class LobbyScreen
         public int port;
     }
 
+    [Serializable]
+    private sealed class Profile
+    {
+        public int rating;
+        public int matchesPlayed;
+    }
+
+    [Serializable]
+    private sealed class LeaderboardRow
+    {
+        public int rank;
+        public string username;
+        public int rating;
+    }
+
+    // JsonUtility can't read a bare JSON array, so it's wrapped first.
+    [Serializable]
+    private sealed class Leaderboard
+    {
+        public LeaderboardRow[] rows;
+    }
+
     private readonly MonoBehaviour _host;
     private readonly string _baseUrl;
     private readonly Action<string, int> _matched;
@@ -35,7 +57,9 @@ public sealed class LobbyScreen
     private string _token;
     private Coroutine _search;
     private QueueStatus _status;
-    private GUIStyle _title, _label, _message;
+    private Profile _profile;
+    private LeaderboardRow[] _top;
+    private GUIStyle _title, _label, _message, _row;
 
     /// <param name="matched">Called with the server's address and port.</param>
     public LobbyScreen(MonoBehaviour host, string baseUrl, Action<string, int> matched, Action playDirect, Action logOut)
@@ -53,6 +77,25 @@ public sealed class LobbyScreen
     public bool Searching => _search != null;
 
     public void SetToken(string token) => _token = token;
+
+    /// <summary>Fetches this player's rating and the top players; called whenever the lobby is shown.</summary>
+    public void Refresh() => _host.StartCoroutine(LoadRatings());
+
+    private IEnumerator LoadRatings()
+    {
+        yield return Get($"/accounts/{UnityWebRequest.EscapeURL(Username)}", body => _profile = JsonUtility.FromJson<Profile>(body));
+        yield return Get("/leaderboard?limit=5", body => _top = JsonUtility.FromJson<Leaderboard>("{\"rows\":" + body + "}").rows);
+    }
+
+    /// <summary>A public GET; on any failure the lobby just shows less.</summary>
+    private IEnumerator Get(string path, Action<string> done)
+    {
+        using var request = UnityWebRequest.Get(_baseUrl + path);
+        request.timeout = 5;
+        yield return request.SendWebRequest();
+        if (request.result == UnityWebRequest.Result.Success)
+            done(request.downloadHandler.text);
+    }
 
     public void FindMatch()
     {
@@ -141,18 +184,23 @@ public sealed class LobbyScreen
 
     public void Draw()
     {
-        _title ??= new GUIStyle(GUI.skin.label) { fontSize = 26, alignment = TextAnchor.MiddleCenter, normal = { textColor = Color.white } };
+        _title ??= new GUIStyle(GUI.skin.label) { fontSize = 24, alignment = TextAnchor.MiddleCenter, normal = { textColor = Color.white } };
         _label ??= new GUIStyle(GUI.skin.label) { fontSize = 17, alignment = TextAnchor.MiddleCenter, normal = { textColor = Color.white } };
         _message ??= new GUIStyle(GUI.skin.label) { fontSize = 15, wordWrap = true, alignment = TextAnchor.UpperCenter, normal = { textColor = new Color(1f, 0.8f, 0.5f) } };
+        _row ??= new GUIStyle(GUI.skin.label) { fontSize = 15, normal = { textColor = Color.white } };
 
-        const float width = 360f, height = 300f;
+        int topRows = _top?.Length ?? 0;
+        const float width = 360f;
+        float height = 270f + (topRows > 0 ? 34f + 25f * topRows : 0f);
+        height = Mathf.Min(height, Screen.height - 12f); // Small windows: never cut off the top.
         var area = new Rect((Screen.width - width) / 2f, (Screen.height - height) / 2f, width, height);
         GUI.Box(area, GUIContent.none);
         GUILayout.BeginArea(new Rect(area.x + 20, area.y + 16, width - 40, height - 32));
 
         GUILayout.Label("Arena", _title);
         GUILayout.Label($"Logged in as {Username}", _label);
-        GUILayout.Space(12);
+        GUILayout.Label(_profile == null ? " " : $"Rating {_profile.rating}  ·  {_profile.matchesPlayed} {(_profile.matchesPlayed == 1 ? "match" : "matches")}", _label);
+        GUILayout.Space(6);
 
         if (Searching)
         {
@@ -177,6 +225,20 @@ public sealed class LobbyScreen
         GUILayout.Space(8);
         if (!string.IsNullOrEmpty(Message))
             GUILayout.Label(Message, _message);
+
+        if (topRows > 0)
+        {
+            GUILayout.Space(4);
+            GUILayout.Label("Top players", _label);
+            foreach (var row in _top)
+            {
+                GUILayout.BeginHorizontal();
+                GUILayout.Label($"{row.rank}.", _row, GUILayout.Width(40), GUILayout.Height(23));
+                GUILayout.Label(row.username + (row.username == Username ? "  ◀" : ""), _row, GUILayout.Width(190), GUILayout.Height(23));
+                GUILayout.Label(row.rating.ToString(), _row, GUILayout.Width(70), GUILayout.Height(23));
+                GUILayout.EndHorizontal();
+            }
+        }
 
         GUILayout.EndArea();
     }

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Security.Claims;
+using Arena.Api.Data;
 
 namespace Arena.Api;
 
@@ -16,9 +17,6 @@ public sealed record HeartbeatReply(List<int> ReservedAccountIds);
 /// </summary>
 public static class MatchmakingEndpoints
 {
-    /// <summary>Everyone's rating until part 5 adds Elo ratings.</summary>
-    public const double StartingRating = 1000;
-
     private const int MaxListed = 64;
 
     public static void MapMatchmakingEndpoints(this IEndpointRouteBuilder app)
@@ -33,10 +31,14 @@ public static class MatchmakingEndpoints
     private static int AccountId(ClaimsPrincipal user) =>
         int.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier)!, CultureInfo.InvariantCulture);
 
-    private static IResult Join(ClaimsPrincipal user, Matchmaker matchmaker)
+    /// <summary>Starts searching with the player's current rating, so they meet players near their level.</summary>
+    private static async Task<IResult> Join(ClaimsPrincipal user, Matchmaker matchmaker, ArenaDb db)
     {
         int id = AccountId(user);
-        matchmaker.Enqueue(id, StartingRating);
+        var account = await db.Accounts.FindAsync(id);
+        if (account is null)
+            return Results.Unauthorized(); // A valid token for an account that no longer exists.
+        matchmaker.Enqueue(id, account.Rating);
         return Results.Ok(matchmaker.Status(id));
     }
 

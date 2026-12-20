@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
 // The web service for everything outside a match: accounts, matchmaking,
-// match results, and the leaderboard later. Players use it through HTTP; the
+// match results, ratings and the leaderboard. Players use it through HTTP; the
 // game server trusts the tokens it signs without calling it.
 
 var builder = WebApplication.CreateBuilder(args);
@@ -27,6 +27,7 @@ builder.Services.AddSingleton<TokenService>();
 builder.Services.AddSingleton<LoginThrottle>();
 builder.Services.AddOptions<MatchmakingOptions>().BindConfiguration(MatchmakingOptions.Section);
 builder.Services.AddSingleton<Matchmaker>();
+builder.Services.AddSingleton<RatingLock>();
 builder.Services.AddHostedService<MatchmakerLoop>();
 
 // Read the connection string when the database is first used, not now, so
@@ -75,6 +76,7 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapAccountEndpoints();
 app.MapMatchEndpoints();
 app.MapMatchmakingEndpoints();
+app.MapLeaderboardEndpoints();
 
 app.Run();
 

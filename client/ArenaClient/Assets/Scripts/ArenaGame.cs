@@ -106,6 +106,7 @@ public sealed class ArenaGame : MonoBehaviour
         }
 
         _showLobby = true;
+        _lobby.Refresh();
         if (_findMatch)
             _lobby.FindMatch();
     }
@@ -135,6 +136,7 @@ public sealed class ArenaGame : MonoBehaviour
 
         StopClient();
         _showLobby = true;
+        _lobby.Refresh();
         _lobby.Message = message;
     }
 

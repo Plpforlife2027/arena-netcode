@@ -10,8 +10,8 @@ send input, and code that hides network lag.
 > shoot each other, with hits judged by what the shooter saw (lag
 > compensation). Step 3 is under way: players log in through a web service,
 > play timed matches, and every result is stored. A matchmaker groups players
-> who search at the same time and sends them to a free game server. Next:
-> ratings and a leaderboard.
+> who search at the same time and sends them to a free game server, and Elo
+> ratings rank everyone on a leaderboard. Next: a React stats site.
 
 ![Two players in the arena; your own player has a white ring](docs/two-clients.png)
 
@@ -200,7 +200,8 @@ PostgreSQL with Docker in step 4).
 | `POST /accounts` `{username, password}` | Makes an account: 201, or 400 with the reason, or 409 if the name is taken |
 | `POST /sessions` `{username, password}` | Logs in: 200 with a token valid for an hour, 401 if wrong, 429 if locked |
 | `GET /accounts/me` | Your account; needs `Authorization: Bearer <token>` |
-| `GET /accounts/{username}` | Anyone's public profile, with matches played, kills and deaths |
+| `GET /accounts/{username}` | Anyone's public profile: rating, matches played, kills and deaths |
+| `GET /leaderboard` | The best-rated players who have played at least one match |
 | `GET /accounts/{username}/matches` | That player's newest matches |
 | `GET /matches`, `GET /matches/{id}` | The newest matches; one match, best score first |
 | `POST /matches` | Game servers only (`X-Server-Key` header): stores a finished match |
@@ -307,9 +308,9 @@ web service and runs four times a second:
   lone player is never started alone.
 - **Fair groups:** the longest-waiting player sets a rating range (±100 to
   start), and only players inside it join their group. The range grows by
-  25 a second, so someone nobody is close to still gets a game. Everyone is
-  rated 1000 until part 5 adds Elo ratings, so for now this has no effect in
-  play, but the tests cover it.
+  25 a second, so someone nobody is close to still gets a game. A test
+  shows two strong and two new players who search together being split
+  into two fair games, not grouped by who searched first.
 - **Servers:** each group gets an empty game server of its own, so its match
   starts from zero. With no free server, everyone keeps waiting.
 
@@ -339,6 +340,42 @@ lasts seconds:
   after 15 seconds.
 - If the web service restarts, searching players simply join the queue
   again on their next question.
+
+## Ratings and leaderboard
+
+Every logged-in player has an Elo rating, starting at 1000
+([`Elo.cs`](src/Arena.Api/Elo.cs)).
+
+- **Elo in one line:** if you're rated 400 above someone, you're expected to
+  beat them 10 times in 11. After a game, your rating moves by
+  32 × (what happened − what was expected). Beating someone you were
+  expected to beat gains almost nothing; an upset gains up to 32.
+- **More than two players:** a match counts as every pair of players having
+  played each other, the one placed higher winning that pair (most kills,
+  then fewest deaths; equal is a draw). Each player's changes are averaged
+  over their pairs, so a 4-player match moves a rating about as much as one
+  duel. Each pair gives one player exactly what it takes from the other, so
+  ratings in a match always add up to the same total (a test checks 1000
+  random matches).
+- **Leaving is a loss** to everyone who stayed, whatever the score.
+  Otherwise leaving while ahead would protect a rating.
+- **Guests** have no rating and don't count.
+
+**Stored once, safely.** Ratings change in the same database save as the
+match itself, so both are stored or neither is. A retried report is
+recognised by its id and never rated twice. Two matches stored at the same
+moment could both read a player's old rating and lose one change, so
+matches are stored one at a time. A test sends 10 matches at once and gets
+the same ratings as 10 in a row; with the lock removed, it fails. (One lock
+works for one web service. With several, step 4 would lock the player rows
+in PostgreSQL instead.)
+
+![The lobby with your rating and the top players](docs/lobby-ratings.png)
+
+**Where it shows:** profiles and each match list ratings and changes;
+`GET /leaderboard` ranks players who have played at least once (a new
+account's 1000 says nothing yet); the game's lobby shows your rating and the
+top 5; and the matchmaker groups players by rating.
 
 ## Network protocol
 
@@ -378,7 +415,7 @@ doesn't join within 5 seconds. It listens only on this PC unless started with
 | `src/Arena.Server` | Console app that runs the game. `GameServer` holds the logic; `LiteNetTransport` is the only part that touches the network |
 | `src/Arena.LagProxy` | Tool that adds ping, jitter and packet loss between clients and the server |
 | `src/Arena.Api` | Web service for accounts (ASP.NET Core, EF Core, SQLite). Later also matchmaking and the leaderboard |
-| `tests/Arena.Tests` | 339 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy, and the web service running in memory with its own database. Real-network tests run one at a time so their timings stay accurate |
+| `tests/Arena.Tests` | 353 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy, and the web service running in memory with its own database. Real-network tests run one at a time so their timings stay accurate |
 
 ## Run it
 
@@ -465,6 +502,6 @@ testing without a keyboard. Each copy logs a smoothness report every second.
   - [x] Part 2: game server checks tokens; log-in screen in Unity
   - [x] Part 3: timed matches, results reported to the web service
   - [x] Part 4: matchmaking queue
-  - [ ] Part 5: skill ratings and leaderboard
+  - [x] Part 5: skill ratings and leaderboard
   - [ ] Part 6: React stats website
 - [ ] Step 4: deploy and load test

@@ -10,9 +10,15 @@ namespace Arena.Api;
 public sealed record MatchReportPlayer(int AccountId, int Kills, int Deaths, bool LeftEarly);
 public sealed record MatchReport(Guid Id, DateTimeOffset StartedAt, DateTimeOffset EndedAt, int GuestCount, List<MatchReportPlayer>? Players);
 
-public sealed record MatchPlayerView(int AccountId, string Username, int Kills, int Deaths, bool LeftEarly);
+public sealed record MatchPlayerView(int AccountId, string Username, int Kills, int Deaths, bool LeftEarly, int RatingAfter, int RatingChange);
 public sealed record MatchView(Guid Id, DateTime StartedAtUtc, DateTime EndedAtUtc, int GuestCount, List<MatchPlayerView> Players);
-public sealed record PlayerMatchView(Guid MatchId, DateTime EndedAtUtc, int Kills, int Deaths, bool LeftEarly);
+public sealed record PlayerMatchView(Guid MatchId, DateTime EndedAtUtc, int Kills, int Deaths, bool LeftEarly, int RatingAfter, int RatingChange);
+
+/// <summary>Only one match is stored at a time, so rating updates never overwrite each other.</summary>
+public sealed class RatingLock
+{
+    public SemaphoreSlim Gate { get; } = new(1, 1);
+}
 
 /// <summary>Match results: game servers report them; anyone can read them.</summary>
 public static class MatchEndpoints
@@ -56,10 +62,11 @@ public static class MatchEndpoints
     }
 
     /// <summary>
-    /// POST /matches: stores a finished match. 201 when new; 200 when this match
-    /// was already stored (the game server retried), so retrying is always safe.
+    /// POST /matches: stores a finished match and updates ratings. 201 when
+    /// new; 200 when this match was already stored (the game server retried),
+    /// so retrying is always safe and never rates a match twice.
     /// </summary>
-    private static async Task<IResult> Report(MatchReport report, ArenaDb db)
+    private static async Task<IResult> Report(MatchReport report, ArenaDb db, RatingLock ratingLock)
     {
         var players = report.Players ?? [];
         string? problem =
@@ -74,40 +81,48 @@ public static class MatchEndpoints
         if (problem != null)
             return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: problem);
 
-        if (await db.Matches.AnyAsync(m => m.Id == report.Id))
-            return Results.Ok(await LoadView(db, report.Id));
-
-        var ids = players.Select(p => p.AccountId).ToList();
-        int known = await db.Accounts.CountAsync(a => ids.Contains(a.Id));
-        if (known != ids.Count)
-            return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "The report names an account that doesn't exist.");
-
-        db.Matches.Add(new Match
-        {
-            Id = report.Id,
-            StartedAtUtc = report.StartedAt.UtcDateTime,
-            EndedAtUtc = report.EndedAt.UtcDateTime,
-            GuestCount = report.GuestCount,
-            Players = players.Select(p => new MatchPlayer
-            {
-                AccountId = p.AccountId,
-                Kills = p.Kills,
-                Deaths = p.Deaths,
-                LeftEarly = p.LeftEarly,
-            }).ToList(),
-        });
-
+        // Ratings are read, changed and written back. Two matches stored at the
+        // same moment could both read a player's old rating, and one change
+        // would be lost, so matches are stored one at a time. (Fine for one
+        // web service; with several, step 4 would lock the rows in PostgreSQL.)
+        await ratingLock.Gate.WaitAsync();
         try
         {
-            await db.SaveChangesAsync();
-        }
-        catch (DbUpdateException)
-        {
-            // Two copies of the same report arrived at once; the other one won.
-            db.ChangeTracker.Clear();
             if (await db.Matches.AnyAsync(m => m.Id == report.Id))
                 return Results.Ok(await LoadView(db, report.Id));
-            throw;
+
+            var ids = players.Select(p => p.AccountId).ToList();
+            var accounts = await db.Accounts.Where(a => ids.Contains(a.Id)).ToDictionaryAsync(a => a.Id);
+            if (accounts.Count != ids.Count)
+                return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "The report names an account that doesn't exist.");
+
+            var after = Elo.Rate(players.Select(p => new Elo.Player(p.AccountId, accounts[p.AccountId].Rating, p.Kills, p.Deaths, p.LeftEarly)).ToList());
+
+            db.Matches.Add(new Match
+            {
+                Id = report.Id,
+                StartedAtUtc = report.StartedAt.UtcDateTime,
+                EndedAtUtc = report.EndedAt.UtcDateTime,
+                GuestCount = report.GuestCount,
+                Players = players.Select(p => new MatchPlayer
+                {
+                    AccountId = p.AccountId,
+                    Kills = p.Kills,
+                    Deaths = p.Deaths,
+                    LeftEarly = p.LeftEarly,
+                    RatingBefore = accounts[p.AccountId].Rating,
+                    RatingAfter = after[p.AccountId],
+                }).ToList(),
+            });
+            foreach (var (id, rating) in after)
+                accounts[id].Rating = rating;
+
+            // One save: the match and the new ratings are stored together or not at all.
+            await db.SaveChangesAsync();
+        }
+        finally
+        {
+            ratingLock.Gate.Release();
         }
 
         return Results.Created($"/matches/{report.Id}", await LoadView(db, report.Id));
@@ -148,12 +163,19 @@ public static class MatchEndpoints
             .Join(db.Matches, p => p.MatchId, m => m.Id, (p, m) => new { p, m.EndedAtUtc })
             .OrderByDescending(x => x.EndedAtUtc)
             .Take(Math.Clamp(limit, 1, 50))
-            .Select(x => new PlayerMatchView(x.p.MatchId, x.EndedAtUtc, x.p.Kills, x.p.Deaths, x.p.LeftEarly))
+            .Select(x => new { x.p.MatchId, x.EndedAtUtc, x.p.Kills, x.p.Deaths, x.p.LeftEarly, x.p.RatingBefore, x.p.RatingAfter })
             .ToListAsync();
 
         // Make sure the time is marked as UTC, as everywhere else.
-        return Results.Ok(matches.Select(m => m with { EndedAtUtc = DateTime.SpecifyKind(m.EndedAtUtc, DateTimeKind.Utc) }));
+        return Results.Ok(matches.Select(m => new PlayerMatchView(m.MatchId, DateTime.SpecifyKind(m.EndedAtUtc, DateTimeKind.Utc),
+            m.Kills, m.Deaths, m.LeftEarly, Shown(m.RatingAfter), Change(m.RatingBefore, m.RatingAfter))));
     }
+
+    /// <summary>Ratings are kept exact but shown as whole numbers.</summary>
+    public static int Shown(double rating) => (int)Math.Round(rating, MidpointRounding.AwayFromZero);
+
+    /// <summary>The change as shown, so the shown ratings always add up.</summary>
+    public static int Change(double before, double after) => Shown(after) - Shown(before);
 
     private static async Task<MatchView?> LoadView(ArenaDb db, Guid id)
     {
@@ -166,7 +188,8 @@ public static class MatchEndpoints
 
         var players = match.Players
             .OrderByDescending(p => p.Kills).ThenBy(p => p.Deaths)
-            .Select(p => new MatchPlayerView(p.AccountId, p.Account!.Username, p.Kills, p.Deaths, p.LeftEarly))
+            .Select(p => new MatchPlayerView(p.AccountId, p.Account!.Username, p.Kills, p.Deaths, p.LeftEarly,
+                Shown(p.RatingAfter), Change(p.RatingBefore, p.RatingAfter)))
             .ToList();
         return new MatchView(match.Id, match.StartedAtUtc, match.EndedAtUtc, match.GuestCount, players);
     }

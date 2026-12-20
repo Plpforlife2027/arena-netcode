@@ -17,6 +17,9 @@ public sealed class Account
     public required string PasswordHash { get; set; }
 
     public DateTime CreatedAtUtc { get; set; }
+
+    /// <summary>Elo rating (see <see cref="Arena.Api.Elo"/>); moves after every match with another logged-in player.</summary>
+    public double Rating { get; set; } = Arena.Api.Elo.StartingRating;
 }
 
 /// <summary>A finished match, as reported by a game server.</summary>
@@ -44,6 +47,10 @@ public sealed class MatchPlayer
     public int Kills { get; set; }
     public int Deaths { get; set; }
     public bool LeftEarly { get; set; }
+
+    /// <summary>The rating before and after this match, kept so a player's history can show the change.</summary>
+    public double RatingBefore { get; set; }
+    public double RatingAfter { get; set; }
 }
 
 /// <summary>
@@ -71,6 +78,8 @@ public sealed class ArenaDb(DbContextOptions<ArenaDb> options) : DbContext(optio
             // The database itself refuses a second account with the same name,
             // even if two sign-ups race each other.
             account.HasIndex(a => a.NormalizedUsername).IsUnique();
+
+            account.HasIndex(a => a.Rating); // The leaderboard.
         });
 
         var utc = new Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DateTime, DateTime>(

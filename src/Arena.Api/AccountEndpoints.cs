@@ -9,7 +9,7 @@ namespace Arena.Api;
 public sealed record Credentials(string? Username, string? Password);
 public sealed record AccountView(int Id, string Username, DateTime CreatedAtUtc);
 public sealed record SessionView(string Token, DateTimeOffset ExpiresAt, int AccountId, string Username);
-public sealed record ProfileView(int Id, string Username, DateTime CreatedAtUtc, int MatchesPlayed, int Kills, int Deaths);
+public sealed record ProfileView(int Id, string Username, DateTime CreatedAtUtc, int MatchesPlayed, int Kills, int Deaths, int Rating);
 
 /// <summary>Sign-up, log-in and profiles.</summary>
 public static class AccountEndpoints
@@ -137,7 +137,8 @@ public static class AccountEndpoints
         // Totals over every match they played.
         var played = db.MatchPlayers.Where(p => p.AccountId == account.Id);
         return Results.Ok(new ProfileView(account.Id, account.Username, account.CreatedAtUtc,
-            await played.CountAsync(), await played.SumAsync(p => p.Kills), await played.SumAsync(p => p.Deaths)));
+            await played.CountAsync(), await played.SumAsync(p => p.Kills), await played.SumAsync(p => p.Deaths),
+            MatchEndpoints.Shown(account.Rating)));
     }
 
     private static AccountView ToView(Account account) => new(account.Id, account.Username, account.CreatedAtUtc);
