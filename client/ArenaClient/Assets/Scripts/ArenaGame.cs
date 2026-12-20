@@ -20,11 +20,17 @@ using UnityEngine.InputSystem;
 ///   -smoothing off           draw raw server positions (to compare); toggle in game with T
 ///   -prediction off          draw our own player where the server says, a round trip late; toggle with P
 ///   -autoFire                aim at the nearest other player and keep firing
+///   -api http://127.0.0.1:5080  the account web service
+///   -guest                   skip the log-in screen and join as a guest
+///   -user name -password pw  log in without typing (testing only: a password on the
+///                            command line can be seen by other programs); add
+///                            -createAccount to make the account first
 /// </summary>
 public sealed class ArenaGame : MonoBehaviour
 {
     [SerializeField] private string serverHost = "127.0.0.1";
     [SerializeField] private int serverPort = 9050;
+    [SerializeField] private string apiUrl = "http://127.0.0.1:5080";
 
     private readonly Dictionary<int, PlayerView> _views = new Dictionary<int, PlayerView>();
     private readonly List<int> _gone = new List<int>();
@@ -41,21 +47,89 @@ public sealed class ArenaGame : MonoBehaviour
     private ClientStatus _lastLoggedStatus = ClientStatus.NotStarted;
     private GUIStyle _statusStyle;
 
+    // Log-in: the token goes to the game server, which checks it itself.
+    private LoginScreen _login;
+    private bool _showLogin = true;
+    private string _token = "";
+    private string _username;
+    private bool _guest;
+    private string _autoUser, _autoPassword;
+    private bool _autoCreateAccount;
+
     private void Awake()
     {
         Application.runInBackground = true; // Keep playing when another window has focus.
         ReadCommandLine();
         SetUpCamera();
         ArenaWalls.Create(transform);
+
+        _login = new LoginScreen(this, new AccountService(apiUrl), OnLoggedIn, PlayAsGuest);
+        if (_guest)
+            PlayAsGuest();
+        else if (_autoUser != null)
+        {
+            _login.SetUsername(_autoUser);
+            if (_autoCreateAccount)
+                _login.SignUp(_autoUser, _autoPassword ?? "");
+            else
+                _login.LogIn(_autoUser, _autoPassword ?? "");
+            _autoPassword = null;
+        }
+    }
+
+    private void OnLoggedIn(string token, string username)
+    {
+        Debug.Log($"[Arena] logged in as {username}");
+        _token = token;
+        _username = username;
+        _showLogin = false;
         StartClient();
+    }
+
+    private void PlayAsGuest()
+    {
+        _token = "";
+        _username = null;
+        _showLogin = false;
+        StartClient();
+    }
+
+    /// <summary>Back to the log-in screen, forgetting the token.</summary>
+    private void LogOut(string message = null)
+    {
+        StopClient();
+        _token = "";
+        _username = null;
+        _showLogin = true;
+        _login.Message = message;
     }
 
     private void Update()
     {
+        HandleTestTimers();
+        if (_showLogin || _client == null)
+            return;
+
+        if (_client.Status == ClientStatus.Rejected &&
+            (_client.RejectReason == Arena.Shared.Protocol.RejectReason.LoginRequired ||
+             _client.RejectReason == Arena.Shared.Protocol.RejectReason.BadToken))
+        {
+            // Retrying with the same token can't work; logging in again can.
+            Debug.Log($"[Arena] status: {_client.Status} ({_client.DisconnectReason})");
+            LogOut(_client.DisconnectReason);
+            return;
+        }
+
         if (_client.Status == ClientStatus.Disconnected || _client.Status == ClientStatus.Rejected)
         {
             if (WasPressed(KeyR))
                 StartClient();
+        }
+
+        if (WasPressed(KeyL))
+        {
+            LogOut();
+            return;
         }
 
         if (WasPressed(KeyT))
@@ -75,7 +149,11 @@ public sealed class ArenaGame : MonoBehaviour
         SyncViews();
         _motion.Record(_client);
         LogProgress();
+    }
 
+    /// <summary>The -screenshot and -quitAfter test options; they work on any screen, log-in included.</summary>
+    private void HandleTestTimers()
+    {
         if (_screenshotPath != null && _quitAfter > 0f && Time.realtimeSinceStartup >= _quitAfter - 1f)
         {
             ScreenCapture.CaptureScreenshot(_screenshotPath);
@@ -99,8 +177,8 @@ public sealed class ArenaGame : MonoBehaviour
         _client = new ArenaClient { PredictionEnabled = _prediction };
         _client.ShotFired += OnShotFired;
         _client.HitConfirmed += OnHitConfirmed;
-        _client.Connect(serverHost, serverPort);
-        Debug.Log($"[Arena] connecting to {serverHost}:{serverPort}");
+        _client.Connect(serverHost, serverPort, _token);
+        Debug.Log($"[Arena] connecting to {serverHost}:{serverPort} as {(_username ?? "a guest")}");
     }
 
     private void StopClient()
@@ -133,6 +211,7 @@ public sealed class ArenaGame : MonoBehaviour
 
             view.transform.localPosition = new Vector3(pair.Value.X, pair.Value.Y, 0f);
             view.SetHealth(_client.DrawnHealth.TryGetValue(pair.Key, out int health) ? health : Combat.MaxHealth);
+            view.SetName(_client.NameOf(pair.Key));
         }
 
         // Remove anyone we're no longer drawing (left, or not yet reached in the smoothed past).
@@ -244,16 +323,16 @@ public sealed class ArenaGame : MonoBehaviour
     }
 
     // Works with either Unity input setting: the new Input System or the old Input Manager.
-    private const int KeyW = 0, KeyA = 1, KeyS = 2, KeyD = 3, KeyUp = 4, KeyDown = 5, KeyLeft = 6, KeyRight = 7, KeyR = 8, KeyT = 9, KeyP = 10, KeySpace = 11;
+    private const int KeyW = 0, KeyA = 1, KeyS = 2, KeyD = 3, KeyUp = 4, KeyDown = 5, KeyLeft = 6, KeyRight = 7, KeyR = 8, KeyT = 9, KeyP = 10, KeySpace = 11, KeyL = 12;
 
 #if ENABLE_INPUT_SYSTEM
-    private static readonly Key[] Keys = { Key.W, Key.A, Key.S, Key.D, Key.UpArrow, Key.DownArrow, Key.LeftArrow, Key.RightArrow, Key.R, Key.T, Key.P, Key.Space };
+    private static readonly Key[] Keys = { Key.W, Key.A, Key.S, Key.D, Key.UpArrow, Key.DownArrow, Key.LeftArrow, Key.RightArrow, Key.R, Key.T, Key.P, Key.Space, Key.L };
     private static bool IsHeld(int key) => Keyboard.current != null && Keyboard.current[Keys[key]].isPressed;
     private static bool WasPressed(int key) => Keyboard.current != null && Keyboard.current[Keys[key]].wasPressedThisFrame;
     private static bool MouseHeld() => Mouse.current != null && Mouse.current.leftButton.isPressed;
     private static Vector3 MousePosition() => Mouse.current != null ? (Vector3)Mouse.current.position.ReadValue() : Vector3.zero;
 #else
-    private static readonly KeyCode[] Keys = { KeyCode.W, KeyCode.A, KeyCode.S, KeyCode.D, KeyCode.UpArrow, KeyCode.DownArrow, KeyCode.LeftArrow, KeyCode.RightArrow, KeyCode.R, KeyCode.T, KeyCode.P, KeyCode.Space };
+    private static readonly KeyCode[] Keys = { KeyCode.W, KeyCode.A, KeyCode.S, KeyCode.D, KeyCode.UpArrow, KeyCode.DownArrow, KeyCode.LeftArrow, KeyCode.RightArrow, KeyCode.R, KeyCode.T, KeyCode.P, KeyCode.Space, KeyCode.L };
     private static bool IsHeld(int key) => Input.GetKey(Keys[key]);
     private static bool WasPressed(int key) => Input.GetKeyDown(Keys[key]);
     private static bool MouseHeld() => Input.GetMouseButton(0);
@@ -265,9 +344,10 @@ public sealed class ArenaGame : MonoBehaviour
     private void ReadCommandLine()
     {
         string[] args = System.Environment.GetCommandLineArgs();
-        for (int i = 0; i < args.Length - 1; i++)
+        for (int i = 0; i < args.Length; i++)
         {
-            string value = args[i + 1];
+            // Flags like -guest have no value and may come last.
+            string value = i + 1 < args.Length ? args[i + 1] : "";
             switch (args[i])
             {
                 case "-server":
@@ -300,6 +380,26 @@ public sealed class ArenaGame : MonoBehaviour
                     if (float.TryParse(value, System.Globalization.NumberStyles.Float,
                             System.Globalization.CultureInfo.InvariantCulture, out float seconds))
                         _quitAfter = seconds;
+                    break;
+
+                case "-api":
+                    apiUrl = value;
+                    break;
+
+                case "-guest":
+                    _guest = true;
+                    break;
+
+                case "-user":
+                    _autoUser = value;
+                    break;
+
+                case "-password":
+                    _autoPassword = value;
+                    break;
+
+                case "-createAccount":
+                    _autoCreateAccount = true;
                     break;
 
                 case "-autoFire":
@@ -360,6 +460,12 @@ public sealed class ArenaGame : MonoBehaviour
 
     private void OnGUI()
     {
+        if (_showLogin)
+        {
+            _login.Draw();
+            return;
+        }
+
         if (_client == null)
             return;
 
@@ -369,9 +475,9 @@ public sealed class ArenaGame : MonoBehaviour
         {
             ClientStatus.Connecting => $"Connecting to {serverHost}:{serverPort}...",
             ClientStatus.Joining => "Joining...",
-            ClientStatus.Joined => $"Player {_client.LocalPlayerId}  |  health {_client.LocalHealth}  |  kills {LocalKills}  |  ping {_client.PingMs} ms\n" +
-                                   $"WASD + mouse  |  prediction {(_prediction ? "on" : "off")} (P)  |  smoothing {(_smoothing ? "on" : "off")} (T)",
-            _ => $"{_client.DisconnectReason}  Press R to try again.",
+            ClientStatus.Joined => $"{(_client.LocalPlayerId is int me ? _client.NameOf(me) : "")}  |  health {_client.LocalHealth}  |  kills {LocalKills}  |  ping {_client.PingMs} ms\n" +
+                                   $"WASD + mouse  |  prediction {(_prediction ? "on" : "off")} (P)  |  smoothing {(_smoothing ? "on" : "off")} (T)  |  log out (L)",
+            _ => $"{_client.DisconnectReason}  Press R to try again, or L to log out.",
         };
 
         GUI.Label(new Rect(16, 8, Screen.width - 32, 56), text, _statusStyle);

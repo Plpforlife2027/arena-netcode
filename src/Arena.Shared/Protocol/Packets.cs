@@ -6,7 +6,7 @@ namespace Arena.Shared.Protocol
     public static class Packets
     {
         /// <summary>Bump this whenever any message layout changes.</summary>
-        public const ushort ProtocolVersion = 3;
+        public const ushort ProtocolVersion = 4;
 
         /// <summary>Anything bigger can't be a valid message, so it's dropped unread.</summary>
         public const int MaxPacketSize = 512;
@@ -48,6 +48,8 @@ namespace Arena.Shared.Protocol
                     ok = WorldUpdate.TryRead(ref reader, out var update); message = update; break;
                 case MessageType.PlayerLeft:
                     ok = PlayerLeft.TryRead(ref reader, out var left); message = left; break;
+                case MessageType.PlayerInfo:
+                    ok = PlayerInfo.TryRead(ref reader, out var info); message = info; break;
                 case MessageType.Shot:
                     ok = Shot.TryRead(ref reader, out var shot); message = shot; break;
                 default:

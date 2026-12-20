@@ -20,6 +20,10 @@ public class ProtocolTests
         new WorldUpdate(9, [new PlayerState(2, Vector2.One, 4, health: 75, kills: 3), new PlayerState(3, Vector2.Zero, 1, health: 0)]),
         new Shot(40, 1, new Vector2(-6f, 0f), new Vector2(5.5f, 0.25f), 2),
         new Shot(41, 2, Vector2.Zero, new Vector2(0f, 25f), 0),
+        new JoinRequest(Packets.ProtocolVersion, "MXwxfERlbW9fUGxheWVyfDE3OTc3MzAzNTA.q-2qVcIUkkJ63m"),
+        new PlayerInfo(3, "Benny_Lizardo", isGuest: false),
+        new PlayerInfo(12, "Guest 12", isGuest: true),
+        new JoinRejected(RejectReason.LoggedInElsewhere),
     };
 
     [Theory]
@@ -52,6 +56,12 @@ public class ProtocolTests
         Assert.Equal(11, Packets.Encode(new InputMessage(9, new InputFlags[InputMessage.MaxInputs])).Length);
         // A firing input adds its aim (2) and view time (4).
         Assert.Equal(13, Packets.Encode(new InputMessage(1, [PlayerInput.Firing(InputFlags.None, Vector2.UnitX, 10)])).Length);
+
+        // 1 type + 2 version + 1 length + the token's characters.
+        Assert.Equal(4, Packets.Encode(new JoinRequest(Packets.ProtocolVersion)).Length);
+        Assert.Equal(4 + 90, Packets.Encode(new JoinRequest(Packets.ProtocolVersion, new string('A', 90))).Length);
+        // 1 type + 4 id + 1 guest + 1 length + name.
+        Assert.Equal(7 + 5, Packets.Encode(new PlayerInfo(1, "Benny", false)).Length);
 
         var full = new PlayerState[GameConstants.MaxPlayers];
         for (int i = 0; i < full.Length; i++)

@@ -37,8 +37,8 @@ namespace Arena.Shared.Auth
         /// <summary>HMAC-SHA256 keys should be at least as long as its output.</summary>
         public const int MinKeyBytes = 32;
 
-        /// <summary>Real tokens are about 100 characters; anything far longer is rejected before any work.</summary>
-        public const int MaxLength = 256;
+        /// <summary>Real tokens are under 100 characters; anything far longer is rejected before any work. Fits in one length byte.</summary>
+        public const int MaxLength = 200;
 
         private const string FormatVersion = "1";
 

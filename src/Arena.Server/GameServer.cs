@@ -1,4 +1,5 @@
 using Arena.Shared;
+using Arena.Shared.Auth;
 using Arena.Shared.Protocol;
 
 namespace Arena.Server;
@@ -7,7 +8,7 @@ namespace Arena.Server;
 /// Connects network events to the game: who has joined, what input they
 /// sent, and what everyone should be told. Knows nothing about sockets.
 /// </summary>
-public sealed class GameServer(World world, ITransport transport, Action<string>? log = null)
+public sealed class GameServer(World world, ITransport transport, Action<string>? log = null, JoinRules? rules = null)
 {
     /// <summary>Malformed packets allowed before a connection is kicked.</summary>
     public const int MaxBadPackets = 10;
@@ -20,10 +21,15 @@ public sealed class GameServer(World world, ITransport transport, Action<string>
         public long ConnectedAtTick { get; } = connectedAtTick;
         public int? PlayerId { get; set; }
         public int BadPackets { get; set; }
+
+        /// <summary>Set for logged-in players; null for guests and before joining.</summary>
+        public int? AccountId { get; set; }
+        public PlayerInfo? Info { get; set; }
     }
 
     private readonly Dictionary<int, Connection> _connections = new();
     private readonly Action<string> _log = log ?? (_ => { });
+    private readonly JoinRules _rules = rules ?? JoinRules.GuestsOnly;
 
     public World World => world;
     public int ConnectionCount => _connections.Count;
@@ -115,6 +121,39 @@ public sealed class GameServer(World world, ITransport transport, Action<string>
             return;
         }
 
+        // Who is this? A valid token names the account; no token means a guest.
+        TokenClaims? account = null;
+        if (join.Token.Length > 0 && _rules.TokenKey is byte[] key)
+        {
+            if (!AccessToken.TryVerify(join.Token, key, _rules.UnixNow(), out var claims))
+            {
+                Reject(connectionId, RejectReason.BadToken);
+                return;
+            }
+            account = claims;
+        }
+        else if (_rules.TokenKey is not null && !_rules.AllowGuests)
+        {
+            Reject(connectionId, RejectReason.LoginRequired);
+            return;
+        }
+
+        // One place per account. If it's already playing (say the game crashed
+        // and the old connection hasn't timed out yet), the new log-in wins.
+        if (account is TokenClaims claimed)
+        {
+            int? oldConnection = _connections
+                .Where(c => c.Key != connectionId && c.Value.AccountId == claimed.AccountId)
+                .Select(c => (int?)c.Key)
+                .FirstOrDefault();
+
+            if (oldConnection is int oldId)
+            {
+                _log($"account {claimed.AccountId} logged in again; dropping connection {oldId}");
+                Kick(oldId, Packets.Encode(new JoinRejected(RejectReason.LoggedInElsewhere)));
+            }
+        }
+
         var player = world.AddPlayer();
         if (player is null)
         {
@@ -123,8 +162,23 @@ public sealed class GameServer(World world, ITransport transport, Action<string>
         }
 
         connection.PlayerId = player.Id;
-        _log($"player {player.Id} joined (connection {connectionId})");
+        connection.AccountId = account?.AccountId;
+        connection.Info = account is TokenClaims named
+            ? new PlayerInfo(player.Id, named.Username, isGuest: false)
+            : new PlayerInfo(player.Id, $"Guest {player.Id}", isGuest: true);
+
+        _log(account is TokenClaims who
+            ? $"player {player.Id} joined as {who.Username} (account {who.AccountId}, connection {connectionId})"
+            : $"player {player.Id} joined as a guest (connection {connectionId})");
         transport.Send(connectionId, Packets.Encode(new Welcome(player.Id, GameConstants.TickRate)), Delivery.Reliable);
+
+        // The newcomer learns everyone's name, and everyone learns theirs.
+        foreach (var (otherId, other) in _connections)
+        {
+            if (otherId != connectionId && other.Info is PlayerInfo info)
+                transport.Send(connectionId, Packets.Encode(info), Delivery.Reliable);
+        }
+        Broadcast(Packets.Encode(connection.Info), Delivery.Reliable);
     }
 
     private void Reject(int connectionId, RejectReason reason)
@@ -158,13 +212,13 @@ public sealed class GameServer(World world, ITransport transport, Action<string>
         }
     }
 
-    private void Kick(int connectionId)
+    private void Kick(int connectionId, byte[]? farewell = null)
     {
         // Remove the player now. If the transport reports this disconnect
         // back later, OnDisconnected finds no connection and does nothing.
         OnDisconnected(connectionId);
         _connections.Remove(connectionId);
-        transport.Disconnect(connectionId);
+        transport.Disconnect(connectionId, farewell);
     }
 
     private void Broadcast(byte[] data, Delivery delivery)

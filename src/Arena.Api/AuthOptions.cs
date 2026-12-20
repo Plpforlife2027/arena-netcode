@@ -1,6 +1,6 @@
 namespace Arena.Api;
 
-/// <summary>Settings from the "Auth" section of appsettings.json or environment variables (Auth__TokenKey).</summary>
+/// <summary>Settings from the "Auth" section of appsettings.json or environment variables (Auth__TokenKey, or ARENA_TOKEN_KEY as the game server uses).</summary>
 public sealed class AuthOptions
 {
     public const string Section = "Auth";

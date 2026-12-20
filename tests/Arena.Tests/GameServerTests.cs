@@ -54,8 +54,11 @@ public class GameServerTests
         _server.OnConnected(1);
         Receive(1, new JoinRequest(Packets.ProtocolVersion));
 
-        var sent = Assert.Single(_net.Sent);
+        // Welcome first, then the newcomer's own name.
+        Assert.Equal(2, _net.Sent.Count);
+        var sent = _net.Sent[0];
         var welcome = Assert.IsType<Welcome>(sent.Message);
+        Assert.IsType<PlayerInfo>(_net.Sent[1].Message);
         Assert.Equal(Delivery.Reliable, sent.Delivery);
         Assert.Equal(GameConstants.TickRate, welcome.TickRate);
         Assert.Single(_server.World.Players);

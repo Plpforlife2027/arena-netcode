@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using Arena.Shared.Auth;
 
 namespace Arena.Shared.Protocol
 {
@@ -17,12 +18,22 @@ namespace Arena.Shared.Protocol
         WorldUpdate = 12,
         PlayerLeft = 13,
         Shot = 14,
+        PlayerInfo = 15,
     }
 
     public enum RejectReason : byte
     {
         ServerFull = 1,
         WrongVersion = 2,
+
+        /// <summary>This server only lets in logged-in players, and no token was sent.</summary>
+        LoginRequired = 3,
+
+        /// <summary>The token was expired, damaged, or signed with another key.</summary>
+        BadToken = 4,
+
+        /// <summary>Sent to the old connection when the same account joins again from somewhere else.</summary>
+        LoggedInElsewhere = 5,
     }
 
     /// <summary>A message that can be turned into bytes.</summary>
@@ -32,21 +43,49 @@ namespace Arena.Shared.Protocol
         void WriteBody(PacketWriter writer);
     }
 
-    /// <summary>Client asks to join. The version stops old clients talking to a newer server.</summary>
+    /// <summary>
+    /// Client asks to join. The version stops old clients talking to a newer
+    /// server. The token (from logging in to the web service) says who is
+    /// joining; empty means a guest.
+    /// </summary>
     public sealed class JoinRequest : IMessage
     {
-        public JoinRequest(ushort protocolVersion) { ProtocolVersion = protocolVersion; }
+        public JoinRequest(ushort protocolVersion, string token = "")
+        {
+            if (token.Length > AccessToken.MaxLength)
+                throw new ArgumentException("Token is too long.", nameof(token));
+            ProtocolVersion = protocolVersion;
+            Token = token;
+        }
 
         public ushort ProtocolVersion { get; }
+        public string Token { get; }
         public MessageType Type => MessageType.JoinRequest;
 
-        public void WriteBody(PacketWriter writer) => writer.WriteUInt16(ProtocolVersion);
+        public void WriteBody(PacketWriter writer)
+        {
+            writer.WriteUInt16(ProtocolVersion);
+            writer.WriteAscii(Token, AccessToken.MaxLength);
+        }
 
         internal static bool TryRead(ref PacketReader reader, out JoinRequest? message)
         {
             message = null;
             if (!reader.TryReadUInt16(out ushort version)) return false;
-            message = new JoinRequest(version);
+
+            // Another version may lay out the rest differently (older clients
+            // send no token at all). Skip it, so they still get a clear
+            // "wrong version" answer instead of being ignored as garbage.
+            if (version != Packets.ProtocolVersion)
+            {
+                reader.SkipRest();
+                message = new JoinRequest(version);
+                return true;
+            }
+
+            if (!reader.TryReadAscii(AccessToken.MaxLength, out string token)) return false;
+
+            message = new JoinRequest(version, token);
             return true;
         }
     }
@@ -342,6 +381,56 @@ namespace Arena.Shared.Protocol
             message = new Shot(tick, shooter, new Vector2(fromX, fromY), new Vector2(toX, toY), hit);
             return true;
         }
+    }
+
+    /// <summary>
+    /// The name to show for a player. Sent once when they join (and, to a
+    /// newcomer, once for everyone already there), so names aren't repeated
+    /// 30 times a second in world updates.
+    /// </summary>
+    public sealed class PlayerInfo : IMessage
+    {
+        /// <summary>Usernames are at most 16 characters; guest names like "Guest 12" fit too.</summary>
+        public const int MaxNameLength = 16;
+
+        public PlayerInfo(int playerId, string name, bool isGuest)
+        {
+            if (playerId <= 0) throw new ArgumentOutOfRangeException(nameof(playerId));
+            if (name.Length == 0 || name.Length > MaxNameLength) throw new ArgumentException("Bad name length.", nameof(name));
+            PlayerId = playerId;
+            Name = name;
+            IsGuest = isGuest;
+        }
+
+        public int PlayerId { get; }
+        public string Name { get; }
+
+        /// <summary>Not logged in. Guest names contain a space, which usernames can't, so they never clash.</summary>
+        public bool IsGuest { get; }
+
+        public MessageType Type => MessageType.PlayerInfo;
+
+        public void WriteBody(PacketWriter writer)
+        {
+            writer.WriteInt32(PlayerId);
+            writer.WriteByte(IsGuest ? (byte)1 : (byte)0);
+            writer.WriteAscii(Name, MaxNameLength);
+        }
+
+        internal static bool TryRead(ref PacketReader reader, out PlayerInfo? message)
+        {
+            message = null;
+            if (!reader.TryReadInt32(out int id) || id <= 0) return false;
+            if (!reader.TryReadByte(out byte guest) || guest > 1) return false;
+            if (!reader.TryReadAscii(MaxNameLength, out string name) || name.Length == 0) return false;
+            message = new PlayerInfo(id, name, guest == 1);
+            return true;
+        }
+
+        public override bool Equals(object? obj) =>
+            obj is PlayerInfo other && other.PlayerId == PlayerId && other.Name == Name && other.IsGuest == IsGuest;
+
+        public override int GetHashCode() => HashCode.Combine(PlayerId, Name, IsGuest);
     }
 
     /// <summary>A player disconnected, so clients should remove them.</summary>

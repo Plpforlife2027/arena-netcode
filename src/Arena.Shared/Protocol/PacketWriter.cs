@@ -26,6 +26,24 @@ namespace Arena.Shared.Protocol
             _buffer[_length++] = value;
         }
 
+        /// <summary>
+        /// Writes short text: a length byte, then one byte per character.
+        /// Only printable ASCII is allowed, which is all tokens and names use.
+        /// </summary>
+        public void WriteAscii(string text, int maxLength)
+        {
+            if (text.Length > maxLength || text.Length > byte.MaxValue)
+                throw new ArgumentException($"Text is longer than {maxLength} characters.", nameof(text));
+
+            WriteByte((byte)text.Length);
+            foreach (char c in text)
+            {
+                if (c < 0x20 || c > 0x7E)
+                    throw new ArgumentException("Only printable ASCII can be sent.", nameof(text));
+                WriteByte((byte)c);
+            }
+        }
+
         public void WriteUInt16(ushort value)
         {
             Ensure(2);

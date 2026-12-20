@@ -34,6 +34,8 @@ namespace Arena.Client
         private readonly Dictionary<int, int> _drawnHealth = new Dictionary<int, int>();
         private readonly List<(uint Tick, Dictionary<int, int> Health)> _healthHistory = new List<(uint, Dictionary<int, int>)>();
         private readonly Dictionary<int, int> _kills = new Dictionary<int, int>();
+        private readonly Dictionary<int, PlayerInfo> _names = new Dictionary<int, PlayerInfo>();
+        private string _token = string.Empty;
         private readonly Predictor _predictor = new Predictor();
         private readonly PlayerInput[] _recentInputs = new PlayerInput[InputMessage.MaxInputs];
         private readonly List<Shot> _shotsToShow = new List<Shot>();
@@ -125,6 +127,12 @@ namespace Arena.Client
         /// <summary>Every player's health (0 = dead, waiting to respawn), from the newest update.</summary>
         public IReadOnlyDictionary<int, int> Health => _health;
 
+        /// <summary>Every player's name and whether they are a guest, sent once when they join.</summary>
+        public IReadOnlyDictionary<int, PlayerInfo> Names => _names;
+
+        /// <summary>The name to show for a player: their username, "Guest 3", or "Player 3" if not known yet.</summary>
+        public string NameOf(int playerId) => _names.TryGetValue(playerId, out var info) ? info.Name : $"Player {playerId}";
+
         /// <summary>Every player's kill count, from the newest update.</summary>
         public IReadOnlyDictionary<int, int> Kills => _kills;
 
@@ -142,7 +150,8 @@ namespace Arena.Client
         public long ShotsFired { get; private set; }
         public long HitsConfirmed { get; private set; }
 
-        public void Connect(string host, int port)
+        /// <param name="token">From logging in to the web service; empty to join as a guest.</param>
+        public void Connect(string host, int port, string token = "")
         {
             if (Status != ClientStatus.NotStarted)
                 throw new InvalidOperationException("Already started; make a new client to reconnect.");
@@ -150,6 +159,7 @@ namespace Arena.Client
             if (!_manager.Start())
                 throw new InvalidOperationException("Could not open a UDP socket.");
 
+            _token = token ?? string.Empty;
             Status = ClientStatus.Connecting;
             _manager.Connect(host, port, ConnectionKey);
         }
@@ -285,7 +295,7 @@ namespace Arena.Client
         {
             _server = peer;
             Status = ClientStatus.Joining;
-            peer.Send(Packets.Encode(new JoinRequest(Packets.ProtocolVersion)), DeliveryMethod.ReliableOrdered);
+            peer.Send(Packets.Encode(new JoinRequest(Packets.ProtocolVersion, _token)), DeliveryMethod.ReliableOrdered);
         }
 
         private void OnDisconnected(NetPeer peer, DisconnectInfo info)
@@ -299,9 +309,7 @@ namespace Arena.Client
             {
                 RejectReason = rejected.Reason;
                 Status = ClientStatus.Rejected;
-                DisconnectReason = rejected.Reason == Shared.Protocol.RejectReason.ServerFull
-                    ? "The server is full."
-                    : "This game is a different version from the server.";
+                DisconnectReason = DescribeRejection(rejected.Reason);
             }
             else
             {
@@ -326,8 +334,20 @@ namespace Arena.Client
             _drawnHealth.Clear();
             _healthHistory.Clear();
             _kills.Clear();
+            _names.Clear();
             _shotsToShow.Clear();
         }
+
+        /// <summary>What to tell the player when the server turns them away.</summary>
+        public static string DescribeRejection(RejectReason reason) => reason switch
+        {
+            Shared.Protocol.RejectReason.ServerFull => "The server is full.",
+            Shared.Protocol.RejectReason.WrongVersion => "This game is a different version from the server.",
+            Shared.Protocol.RejectReason.LoginRequired => "This server needs you to log in.",
+            Shared.Protocol.RejectReason.BadToken => "Your log-in has expired or isn't valid here. Please log in again.",
+            Shared.Protocol.RejectReason.LoggedInElsewhere => "Your account joined the game from somewhere else.",
+            _ => $"The server refused to let us in ({reason}).",
+        };
 
         private void Handle(IMessage message)
         {
@@ -350,6 +370,11 @@ namespace Arena.Client
                         PlayerRemoved?.Invoke(left.PlayerId);
                     _health.Remove(left.PlayerId);
                     _kills.Remove(left.PlayerId);
+                    _names.Remove(left.PlayerId);
+                    break;
+
+                case PlayerInfo info:
+                    _names[info.PlayerId] = info;
                     break;
 
                 case Shot shot when shot.ShooterId == LocalPlayerId:

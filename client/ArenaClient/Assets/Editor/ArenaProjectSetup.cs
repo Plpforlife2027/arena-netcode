@@ -48,6 +48,10 @@ public static class ArenaProjectSetup
         if (!File.Exists(ScenePath))
             CreateScene();
 
+        // The local web service is plain http://. Unity refuses that unless
+        // allowed. (Step 4 puts the service behind HTTPS.)
+        PlayerSettings.insecureHttpOption = InsecureHttpOption.AlwaysAllowed;
+
         var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
         {
             scenes = new[] { ScenePath },

@@ -8,8 +8,8 @@ send input, and code that hides network lag.
 > other move smoothly, and stay playable on a laggy, lossy connection. Your
 > own player responds instantly thanks to client-side prediction, and you can
 > shoot each other, with hits judged by what the shooter saw (lag
-> compensation). Step 3 has begun: a web service for player accounts. Next:
-> the game server checks who is joining.
+> compensation). Step 3 is under way: players log in through a web service,
+> and the game server knows who they are. Next: timed matches.
 
 ![Two players in the arena; your own player has a white ring](docs/two-clients.png)
 
@@ -209,8 +209,8 @@ How it's kept safe:
 - **Tokens** are signed with HMAC-SHA256 using a key only the servers know
   ([`AccessToken`](src/Arena.Shared/Auth/AccessToken.cs)). Changing any
   character breaks the signature, so a token can be trusted without asking
-  the database. In part 2 the game server will check tokens the same way to
-  know who is joining.
+  the database. The game server checks tokens the same way to know who is
+  joining (below).
 - **Guessing:** 5 wrong passwords lock that name for 5 minutes (short, so
   nobody can keep a player locked out for long), and each address may try 30
   times a minute.
@@ -223,6 +223,34 @@ How it's kept safe:
 - The signing key comes from settings (`Auth__TokenKey`). Outside development
   the service refuses to start without one.
 
+### Joining the game with an account
+
+![The log-in screen in the Unity client](docs/login.png)
+
+The game opens on a log-in screen: log in, make an account, or play as a
+guest. Logging in gets a token from the web service, and the game sends it in
+its `JoinRequest`. The game server checks the signature with the same key the
+web service signed it with, and never calls the web service, so joining stays
+fast and works even while the web service is busy or down.
+
+- Logged-in players appear under their usernames; guests as "Guest 3". The
+  space makes a guest name impossible as a username, so the two can't clash.
+- Names are sent once per player in a reliable `PlayerInfo` message, not 30
+  times a second in world updates.
+- An expired, damaged or wrongly signed token is refused with a reason, and
+  the game goes back to the log-in screen. A bad token is never quietly
+  turned into a guest, which would hide the problem.
+- One place per account: logging in from a second game moves you there, and
+  the first is told why. (Waiting for the old connection's 5-second timeout
+  would lock out a player whose game just crashed.)
+- The server can also turn guests away (`--login-required`).
+- The two programs share one setting, `ARENA_TOKEN_KEY`.
+
+A test runs the whole path: it logs in through the real web service code,
+then joins a game server over real UDP with the token.
+
+![Two logged-in players, with their names under them](docs/named-players.png)
+
 ## Network protocol
 
 UDP via [LiteNetLib](https://github.com/RevenantX/LiteNetLib). Messages are
@@ -230,12 +258,13 @@ hand-written binary, little-endian; the first byte is the message type.
 
 | Message | Direction | Delivery | Contents | Size |
 |---|---|---|---|---|
-| JoinRequest | client → server | reliable | protocol version | 3 B |
+| JoinRequest | client → server | reliable | protocol version, log-in token (empty for a guest) | 4 B + token (about 90 B) |
 | Input | client → server | unreliable, 30/s | newest sequence number, keys held for that tick and up to 4 before it; aim and view time for ticks that fire | 7–11 B, +6 per firing tick |
 | Welcome | server → client | reliable | your player id, tick rate | 6 B |
-| JoinRejected | server → client | with disconnect | reason (full, wrong version) | 2 B |
+| JoinRejected | server → client | with disconnect | reason (full, wrong version, log-in required, bad token, logged in elsewhere) | 2 B |
 | WorldUpdate | server → client | latest only, 30/s | tick, each player's id, position, last input applied, health, kills | 6 + 19 per player |
 | Shot | server → client | reliable | tick, shooter, start and end of the shot line, who was hit | 29 B |
+| PlayerInfo | server → client | reliable, once per player | player id, name, whether a guest | 7 B + name |
 | PlayerLeft | server → client | reliable | player id | 5 B |
 
 **Handling bad clients.** Every packet is treated as untrusted. The decoder
@@ -258,7 +287,7 @@ doesn't join within 5 seconds. It listens only on this PC unless started with
 | `src/Arena.Server` | Console app that runs the game. `GameServer` holds the logic; `LiteNetTransport` is the only part that touches the network |
 | `src/Arena.LagProxy` | Tool that adds ping, jitter and packet loss between clients and the server |
 | `src/Arena.Api` | Web service for accounts (ASP.NET Core, EF Core, SQLite). Later also matchmaking and the leaderboard |
-| `tests/Arena.Tests` | 243 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy, and the web service running in memory with its own database. Real-network tests run one at a time so their timings stay accurate |
+| `tests/Arena.Tests` | 277 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy, and the web service running in memory with its own database. Real-network tests run one at a time so their timings stay accurate |
 
 ## Run it
 
@@ -271,6 +300,21 @@ dotnet run --project src/Arena.Server -- 9050 --public  # allow other computers
 dotnet run --project src/Arena.Api                 # web service on http://localhost:5080
 ```
 
+**With accounts.** The web service and the game server must share a signing
+key. Make one random key, then set it in each terminal before starting either
+program:
+
+```powershell
+$bytes = New-Object byte[] 32
+[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+[Convert]::ToBase64String($bytes)        # copy this key
+$env:ARENA_TOKEN_KEY = "<the key>"       # in each terminal
+```
+
+Without the key, the game server lets everyone in as a guest, and the web
+service makes a temporary key of its own (so its tokens won't work in game).
+Add `--login-required` to the server to turn guests away.
+
 **Play it.** `dotnet build` also copies the client libraries into the Unity
 project, so build once before opening it.
 
@@ -280,9 +324,10 @@ project, so build once before opening it.
 3. Start a second copy to see two players. Move with WASD or the arrow keys,
    aim with the mouse, and click or hold Space to shoot.
 
-In game, **P** toggles prediction and **T** toggles smoothing.
+In game, **P** toggles prediction, **T** toggles smoothing and **L** logs out.
 
-A built copy also accepts `-server host:port`, `-prediction off` and `-smoothing off`, plus
+A built copy also accepts `-server host:port`, `-api http://host:5080`, `-guest`, `-prediction off` and `-smoothing off`, plus
+`-user name -password pw` (add `-createAccount` to make it first; for test accounts only, as other programs can see command lines),
 `-autoMove right` (or `patrol`), `-autoFire` (aim at the nearest player and keep shooting), `-quitAfter 8` and `-screenshot shot.png` for
 testing without a keyboard. Each copy logs a smoothness report every second.
 
@@ -298,7 +343,7 @@ testing without a keyboard. Each copy logs a smoothness report every second.
 - [x] Step 2b: combat (shooting, health, lag-compensated hits)
 - [ ] Step 3: accounts, matchmaking and leaderboard
   - [x] Part 1: accounts web service (sign-up, log-in, signed tokens)
-  - [ ] Part 2: game server checks tokens; log-in screen in Unity
+  - [x] Part 2: game server checks tokens; log-in screen in Unity
   - [ ] Part 3: timed matches, results reported to the web service
   - [ ] Part 4: matchmaking queue
   - [ ] Part 5: skill ratings and leaderboard

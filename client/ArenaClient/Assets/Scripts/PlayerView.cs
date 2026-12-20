@@ -39,6 +39,36 @@ public sealed class PlayerView : MonoBehaviour
         }
     }
 
+    private TextMesh _nameLabel;
+    private string _name;
+
+    /// <summary>Shows the player's name under their circle.</summary>
+    public void SetName(string name)
+    {
+        if (name == _name)
+            return;
+        _name = name;
+
+        if (_nameLabel == null)
+        {
+            var label = new GameObject("Name");
+            label.transform.SetParent(transform, false);
+            label.transform.localPosition = new Vector3(0f, -(GameConstants.PlayerRadius + 0.3f), 0f);
+
+            _nameLabel = label.AddComponent<TextMesh>();
+            _nameLabel.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            _nameLabel.GetComponent<MeshRenderer>().material = _nameLabel.font.material;
+            _nameLabel.GetComponent<MeshRenderer>().sortingOrder = 6;
+            _nameLabel.fontSize = 48;          // Rendered big, then scaled down, so it stays sharp.
+            _nameLabel.characterSize = 0.08f;
+            _nameLabel.anchor = TextAnchor.UpperCenter;
+            _nameLabel.alignment = TextAlignment.Center;
+            _nameLabel.color = new Color(1f, 1f, 1f, 0.85f);
+        }
+
+        _nameLabel.text = name;
+    }
+
     /// <summary>Briefly enlarges the player, to show they were hit.</summary>
     public void Flash() => _flash = 0.12f;
 

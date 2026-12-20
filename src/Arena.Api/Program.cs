@@ -11,6 +11,12 @@ using Microsoft.Extensions.Options;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// The game server reads its signing key from ARENA_TOKEN_KEY; accept the same
+// variable here, so one setting keeps the two in step.
+if (string.IsNullOrEmpty(builder.Configuration["Auth:TokenKey"]) &&
+    Environment.GetEnvironmentVariable("ARENA_TOKEN_KEY") is { Length: > 0 } sharedKey)
+    builder.Configuration["Auth:TokenKey"] = sharedKey;
+
 builder.Services.AddOptions<AuthOptions>().BindConfiguration(AuthOptions.Section);
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton(sp => new PasswordHasher(sp.GetRequiredService<IOptions<AuthOptions>>().Value.PasswordIterations));

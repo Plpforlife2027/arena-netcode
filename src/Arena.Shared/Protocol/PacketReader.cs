@@ -21,6 +21,9 @@ namespace Arena.Shared.Protocol
 
         public int Remaining => _data.Length - _position;
 
+        /// <summary>Ignores whatever is left.</summary>
+        public void SkipRest() => _position = _data.Length;
+
         public bool TryReadByte(out byte value)
         {
             value = 0;
@@ -53,6 +56,31 @@ namespace Arena.Shared.Protocol
             if (Remaining < 4) return false;
             value = BinaryPrimitives.ReadUInt32LittleEndian(_data.Slice(_position));
             _position += 4;
+            return true;
+        }
+
+        /// <summary>
+        /// Reads text written by <see cref="PacketWriter.WriteAscii"/>. Rejects
+        /// anything longer than <paramref name="maxLength"/> or with bytes that
+        /// aren't printable ASCII (control characters, other encodings).
+        /// </summary>
+        public bool TryReadAscii(int maxLength, out string value)
+        {
+            value = string.Empty;
+            if (!TryReadByte(out byte length) || length > maxLength || Remaining < length)
+                return false;
+
+            var chars = new char[length];
+            for (int i = 0; i < length; i++)
+            {
+                byte b = _data[_position + i];
+                if (b < 0x20 || b > 0x7E)
+                    return false;
+                chars[i] = (char)b;
+            }
+
+            _position += length;
+            value = new string(chars);
             return true;
         }
 
