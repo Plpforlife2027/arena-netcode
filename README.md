@@ -9,7 +9,7 @@ send input, and code that hides network lag.
 > own player responds instantly thanks to client-side prediction, and you can
 > shoot each other, with hits judged by what the shooter saw (lag
 > compensation). Step 3 is under way: players log in through a web service,
-> and the game server knows who they are. Next: timed matches.
+> play timed matches, and every result is stored. Next: matchmaking.
 
 ![Two players in the arena; your own player has a white ring](docs/two-clients.png)
 
@@ -198,7 +198,10 @@ PostgreSQL with Docker in step 4).
 | `POST /accounts` `{username, password}` | Makes an account: 201, or 400 with the reason, or 409 if the name is taken |
 | `POST /sessions` `{username, password}` | Logs in: 200 with a token valid for an hour, 401 if wrong, 429 if locked |
 | `GET /accounts/me` | Your account; needs `Authorization: Bearer <token>` |
-| `GET /accounts/{username}` | Anyone's public profile |
+| `GET /accounts/{username}` | Anyone's public profile, with matches played, kills and deaths |
+| `GET /accounts/{username}/matches` | That player's newest matches |
+| `GET /matches`, `GET /matches/{id}` | The newest matches; one match, best score first |
+| `POST /matches` | Game servers only (`X-Server-Key` header): stores a finished match |
 
 How it's kept safe:
 
@@ -251,6 +254,39 @@ then joins a game server over real UDP with the token.
 
 ![Two logged-in players, with their names under them](docs/named-players.png)
 
+## Matches
+
+A match starts as soon as two players are in, lasts 3 minutes, then shows
+the results for 10 seconds before the next one. The status line counts down
+using the server's tick numbers, so no clocks need to agree.
+
+![The results board between matches](docs/results.png)
+
+- **Fresh start:** a new match sets every score to zero and brings the dead
+  back. Living players stay where they are, so nobody's screen jumps.
+- **Between matches** shots do nothing, and the game doesn't draw them.
+- **Leaving doesn't hide a loss:** everyone who took part is in the results,
+  including players who left, with their score when they left. That matters
+  for the ratings in part 5.
+- **Ending early:** a match ends at once if only one player is left.
+
+**Reporting results.** When a match ends, the game server sends it to the
+web service (`POST /matches`), proving it's a game server with a separate
+server key. That key can only report matches, not sign log-in tokens.
+
+- The game loop never waits for this. The result goes into a queue, and a
+  background task ([`HttpMatchReporter`](src/Arena.Server/HttpMatchReporter.cs))
+  sends it.
+- If the web service is down, the reporter tries again after 1, 2, 5, 15 and
+  30 seconds. A refusal (wrong key, bad data) isn't retried, because sending
+  the same thing again won't change the answer.
+- Retrying is always safe. The game server gives each match an id, and the
+  web service stores a match once, however many copies arrive. A test sends
+  10 copies at the same moment, and one match is stored.
+- The web service checks each report: real accounts, sensible scores and
+  times, and no player listed twice. Guests have no account, so they're only
+  counted.
+
 ## Network protocol
 
 UDP via [LiteNetLib](https://github.com/RevenantX/LiteNetLib). Messages are
@@ -265,6 +301,8 @@ hand-written binary, little-endian; the first byte is the message type.
 | WorldUpdate | server → client | latest only, 30/s | tick, each player's id, position, last input applied, health, kills | 6 + 19 per player |
 | Shot | server → client | reliable | tick, shooter, start and end of the shot line, who was hit | 29 B |
 | PlayerInfo | server → client | reliable, once per player | player id, name, whether a guest | 7 B + name |
+| MatchState | server → client | reliable, on change and to newcomers | phase (waiting, playing, over), tick it ends | 6 B |
+| MatchResults | server → client | reliable, at the end | each player: id, kills, deaths, guest or left early, name | 2 B + 10 B + name per player |
 | PlayerLeft | server → client | reliable | player id | 5 B |
 
 **Handling bad clients.** Every packet is treated as untrusted. The decoder
@@ -287,7 +325,7 @@ doesn't join within 5 seconds. It listens only on this PC unless started with
 | `src/Arena.Server` | Console app that runs the game. `GameServer` holds the logic; `LiteNetTransport` is the only part that touches the network |
 | `src/Arena.LagProxy` | Tool that adds ping, jitter and packet loss between clients and the server |
 | `src/Arena.Api` | Web service for accounts (ASP.NET Core, EF Core, SQLite). Later also matchmaking and the leaderboard |
-| `tests/Arena.Tests` | 277 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy, and the web service running in memory with its own database. Real-network tests run one at a time so their timings stay accurate |
+| `tests/Arena.Tests` | 312 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy, and the web service running in memory with its own database. Real-network tests run one at a time so their timings stay accurate |
 
 ## Run it
 
@@ -314,6 +352,20 @@ $env:ARENA_TOKEN_KEY = "<the key>"       # in each terminal
 Without the key, the game server lets everyone in as a guest, and the web
 service makes a temporary key of its own (so its tokens won't work in game).
 Add `--login-required` to the server to turn guests away.
+
+**Storing match results.** Make a second random key the same way for
+`ARENA_SERVER_KEY`, set it in both terminals, and point the server at the web
+service:
+
+```powershell
+$env:ARENA_SERVER_KEY = "<the second key>"   # in both terminals
+dotnet run --project src/Arena.Server -- --api http://localhost:5080
+```
+
+`--match-seconds 30` makes matches shorter for trying things out. The
+database file (`src/Arena.Api/arena.db`) is made on first start. If an older
+copy is missing tables added since, delete it. (EF Core migrations, which
+update a database in place, come with PostgreSQL in step 4.)
 
 **Play it.** `dotnet build` also copies the client libraries into the Unity
 project, so build once before opening it.
@@ -344,7 +396,7 @@ testing without a keyboard. Each copy logs a smoothness report every second.
 - [ ] Step 3: accounts, matchmaking and leaderboard
   - [x] Part 1: accounts web service (sign-up, log-in, signed tokens)
   - [x] Part 2: game server checks tokens; log-in screen in Unity
-  - [ ] Part 3: timed matches, results reported to the web service
+  - [x] Part 3: timed matches, results reported to the web service
   - [ ] Part 4: matchmaking queue
   - [ ] Part 5: skill ratings and leaderboard
   - [ ] Part 6: React stats website

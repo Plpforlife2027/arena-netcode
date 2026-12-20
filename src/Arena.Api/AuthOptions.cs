@@ -26,6 +26,13 @@ public sealed class AuthOptions
 
     public int LockoutMinutes { get; set; } = 5;
 
+    /// <summary>
+    /// Secret that game servers send (header X-Server-Key) to report match
+    /// results. Separate from the token key: it can only report matches, not
+    /// sign tokens. Also read from ARENA_SERVER_KEY. If unset, reports are refused.
+    /// </summary>
+    public string? ServerKey { get; set; }
+
     /// <summary>Sign-up and log-in requests allowed per minute from one IP address.</summary>
     public int RequestsPerMinutePerAddress { get; set; } = 30;
 }

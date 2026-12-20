@@ -54,11 +54,12 @@ public class GameServerTests
         _server.OnConnected(1);
         Receive(1, new JoinRequest(Packets.ProtocolVersion));
 
-        // Welcome first, then the newcomer's own name.
-        Assert.Equal(2, _net.Sent.Count);
+        // Welcome first, then the newcomer's own name and the match state.
+        Assert.Equal(3, _net.Sent.Count);
         var sent = _net.Sent[0];
         var welcome = Assert.IsType<Welcome>(sent.Message);
         Assert.IsType<PlayerInfo>(_net.Sent[1].Message);
+        Assert.IsType<MatchState>(_net.Sent[2].Message);
         Assert.Equal(Delivery.Reliable, sent.Delivery);
         Assert.Equal(GameConstants.TickRate, welcome.TickRate);
         Assert.Single(_server.World.Players);
@@ -150,6 +151,7 @@ public class GameServerTests
     {
         int shooter = Join(1);
         int target = Join(2);
+        _server.Update(1); // Two players: the match starts, at full health.
         _net.Sent.Clear();
 
         Receive(1, new InputMessage(1, [PlayerInput.Firing(InputFlags.None, System.Numerics.Vector2.UnitX, 0)]));

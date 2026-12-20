@@ -177,6 +177,8 @@ public sealed class ArenaGame : MonoBehaviour
         _client = new ArenaClient { PredictionEnabled = _prediction };
         _client.ShotFired += OnShotFired;
         _client.HitConfirmed += OnHitConfirmed;
+        _client.MatchEnded += results => Debug.Log("[Arena] match over: " + string.Join(", ",
+            System.Linq.Enumerable.Select(results.Rows, r => $"{r.Name} {r.Kills}/{r.Deaths}{(r.LeftEarly ? " (left)" : "")}")));
         _client.Connect(serverHost, serverPort, _token);
         Debug.Log($"[Arena] connecting to {serverHost}:{serverPort} as {(_username ?? "a guest")}");
     }
@@ -475,11 +477,71 @@ public sealed class ArenaGame : MonoBehaviour
         {
             ClientStatus.Connecting => $"Connecting to {serverHost}:{serverPort}...",
             ClientStatus.Joining => "Joining...",
-            ClientStatus.Joined => $"{(_client.LocalPlayerId is int me ? _client.NameOf(me) : "")}  |  health {_client.LocalHealth}  |  kills {LocalKills}  |  ping {_client.PingMs} ms\n" +
+            ClientStatus.Joined => $"{(_client.LocalPlayerId is int me ? _client.NameOf(me) : "")}  |  {MatchText()}  |  health {_client.LocalHealth}  |  kills {LocalKills}  |  ping {_client.PingMs} ms\n" +
                                    $"WASD + mouse  |  prediction {(_prediction ? "on" : "off")} (P)  |  smoothing {(_smoothing ? "on" : "off")} (T)  |  log out (L)",
             _ => $"{_client.DisconnectReason}  Press R to try again, or L to log out.",
         };
 
         GUI.Label(new Rect(16, 8, Screen.width - 32, 56), text, _statusStyle);
+
+        if (_client.Status == ClientStatus.Joined && _client.MatchPhase == Arena.Shared.Protocol.MatchPhase.Over && _client.LastResults != null)
+            DrawResults(_client.LastResults);
+    }
+
+    /// <summary>The match clock for the status line.</summary>
+    private string MatchText()
+    {
+        int seconds = Mathf.CeilToInt(_client.PhaseSecondsLeft);
+        return _client.MatchPhase switch
+        {
+            Arena.Shared.Protocol.MatchPhase.Playing => $"{seconds / 60}:{seconds % 60:00} left",
+            Arena.Shared.Protocol.MatchPhase.Over => $"next match in {seconds}",
+            _ => "waiting for another player",
+        };
+    }
+
+    private GUIStyle _boardTitle, _boardRow;
+    private Texture2D _boardBackground;
+
+    /// <summary>The results board, shown between matches.</summary>
+    private void DrawResults(Arena.Shared.Protocol.MatchResults results)
+    {
+        _boardTitle ??= new GUIStyle(GUI.skin.label) { fontSize = 24, alignment = TextAnchor.MiddleCenter, normal = { textColor = Color.white } };
+        _boardRow ??= new GUIStyle(GUI.skin.label) { fontSize = 17, normal = { textColor = Color.white } };
+
+        const float width = 420f;
+        float height = 140f + 30f * results.Rows.Count;
+        var area = new Rect((Screen.width - width) / 2f, (Screen.height - height) / 2f, width, height);
+        if (_boardBackground == null)
+        {
+            _boardBackground = new Texture2D(1, 1);
+            _boardBackground.SetPixel(0, 0, new Color(0.05f, 0.05f, 0.08f, 1f));
+            _boardBackground.Apply();
+        }
+        GUI.DrawTexture(area, _boardBackground); // Solid, so the game doesn't show through.
+
+        GUILayout.BeginArea(new Rect(area.x + 20, area.y + 12, width - 40, height - 24));
+        GUILayout.Label("Match over", _boardTitle);
+        GUILayout.Space(6);
+        Row("", "Player", "Kills", "Deaths");
+        for (int i = 0; i < results.Rows.Count; i++)
+        {
+            var row = results.Rows[i];
+            string name = row.Name + (row.LeftEarly ? " (left)" : "") + (row.PlayerId == _client.LocalPlayerId ? "  ◀" : "");
+            Row($"{i + 1}.", name, row.Kills.ToString(), row.Deaths.ToString());
+        }
+        GUILayout.Space(6);
+        GUILayout.Label($"Next match in {Mathf.CeilToInt(_client.PhaseSecondsLeft)}", _boardRow);
+        GUILayout.EndArea();
+
+        void Row(string place, string player, string kills, string deaths)
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(place, _boardRow, GUILayout.Width(30));
+            GUILayout.Label(player, _boardRow, GUILayout.Width(200));
+            GUILayout.Label(kills, _boardRow, GUILayout.Width(60));
+            GUILayout.Label(deaths, _boardRow, GUILayout.Width(60));
+            GUILayout.EndHorizontal();
+        }
     }
 }

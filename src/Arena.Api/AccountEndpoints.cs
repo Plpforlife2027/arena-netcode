@@ -9,6 +9,7 @@ namespace Arena.Api;
 public sealed record Credentials(string? Username, string? Password);
 public sealed record AccountView(int Id, string Username, DateTime CreatedAtUtc);
 public sealed record SessionView(string Token, DateTimeOffset ExpiresAt, int AccountId, string Username);
+public sealed record ProfileView(int Id, string Username, DateTime CreatedAtUtc, int MatchesPlayed, int Kills, int Deaths);
 
 /// <summary>Sign-up, log-in and profiles.</summary>
 public static class AccountEndpoints
@@ -122,7 +123,7 @@ public static class AccountEndpoints
         return account is null ? Results.Unauthorized() : Results.Ok(ToView(account));
     }
 
-    /// <summary>GET /accounts/{username}: anyone's public profile.</summary>
+    /// <summary>GET /accounts/{username}: anyone's public profile, with match totals.</summary>
     private static async Task<IResult> Profile(string username, ArenaDb db)
     {
         if (AccountRules.UsernameProblem(username) != null)
@@ -130,7 +131,13 @@ public static class AccountEndpoints
 
         string normalized = AccountRules.Normalize(username);
         var account = await db.Accounts.SingleOrDefaultAsync(a => a.NormalizedUsername == normalized);
-        return account is null ? Results.NotFound() : Results.Ok(ToView(account));
+        if (account is null)
+            return Results.NotFound();
+
+        // Totals over every match they played.
+        var played = db.MatchPlayers.Where(p => p.AccountId == account.Id);
+        return Results.Ok(new ProfileView(account.Id, account.Username, account.CreatedAtUtc,
+            await played.CountAsync(), await played.SumAsync(p => p.Kills), await played.SumAsync(p => p.Deaths)));
     }
 
     private static AccountView ToView(Account account) => new(account.Id, account.Username, account.CreatedAtUtc);

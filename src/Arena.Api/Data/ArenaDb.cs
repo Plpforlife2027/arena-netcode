@@ -19,6 +19,33 @@ public sealed class Account
     public DateTime CreatedAtUtc { get; set; }
 }
 
+/// <summary>A finished match, as reported by a game server.</summary>
+public sealed class Match
+{
+    /// <summary>Chosen by the game server, so a repeated report is recognised.</summary>
+    public Guid Id { get; set; }
+
+    public DateTime StartedAtUtc { get; set; }
+    public DateTime EndedAtUtc { get; set; }
+
+    /// <summary>Guests have no account, so they are only counted.</summary>
+    public int GuestCount { get; set; }
+
+    public List<MatchPlayer> Players { get; set; } = [];
+}
+
+/// <summary>One logged-in player's score in one match.</summary>
+public sealed class MatchPlayer
+{
+    public int Id { get; set; }
+    public Guid MatchId { get; set; }
+    public int AccountId { get; set; }
+    public Account? Account { get; set; }
+    public int Kills { get; set; }
+    public int Deaths { get; set; }
+    public bool LeftEarly { get; set; }
+}
+
 /// <summary>
 /// The database, through Entity Framework Core. SQLite for now (one file, no
 /// install); switching to PostgreSQL later is a change of provider in Program.cs.
@@ -26,6 +53,8 @@ public sealed class Account
 public sealed class ArenaDb(DbContextOptions<ArenaDb> options) : DbContext(options)
 {
     public DbSet<Account> Accounts => Set<Account>();
+    public DbSet<Match> Matches => Set<Match>();
+    public DbSet<MatchPlayer> MatchPlayers => Set<MatchPlayer>();
 
     protected override void OnModelCreating(ModelBuilder model)
     {
@@ -42,6 +71,25 @@ public sealed class ArenaDb(DbContextOptions<ArenaDb> options) : DbContext(optio
             // The database itself refuses a second account with the same name,
             // even if two sign-ups race each other.
             account.HasIndex(a => a.NormalizedUsername).IsUnique();
+        });
+
+        var utc = new Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DateTime, DateTime>(
+            v => v, v => DateTime.SpecifyKind(v, DateTimeKind.Utc));
+
+        model.Entity<Match>(match =>
+        {
+            match.Property(m => m.StartedAtUtc).HasConversion(utc);
+            match.Property(m => m.EndedAtUtc).HasConversion(utc);
+            match.HasIndex(m => m.EndedAtUtc); // Newest matches first.
+            match.HasMany(m => m.Players).WithOne().HasForeignKey(p => p.MatchId);
+        });
+
+        model.Entity<MatchPlayer>(player =>
+        {
+            // One line per account per match, and a fast "this player's matches" lookup.
+            player.HasIndex(p => new { p.MatchId, p.AccountId }).IsUnique();
+            player.HasIndex(p => p.AccountId);
+            player.HasOne(p => p.Account).WithMany().HasForeignKey(p => p.AccountId);
         });
     }
 }

@@ -159,6 +159,10 @@ public class JoinTests
     [InlineData(new byte[] { 15, 1, 0, 0, 0, 2, 1, (byte)'a' })]              // PlayerInfo guest flag of 2
     public void BrokenTextFields_AreRejected(byte[] packet)
     {
+        // Join requests must carry this version, or the rest is skipped unread.
+        if (packet[0] == (byte)MessageType.JoinRequest)
+            packet[1] = (byte)Packets.ProtocolVersion;
+
         Assert.False(Packets.TryDecode(packet, out _));
     }
 

@@ -19,6 +19,20 @@ namespace Arena.Shared.Protocol
         PlayerLeft = 13,
         Shot = 14,
         PlayerInfo = 15,
+        MatchState = 16,
+        MatchResults = 17,
+    }
+
+    public enum MatchPhase : byte
+    {
+        /// <summary>Not enough players yet. Players can move and shoot, but nothing counts.</summary>
+        Waiting = 0,
+
+        /// <summary>A match is on; it ends at <see cref="MatchState.PhaseEndsAtTick"/>.</summary>
+        Playing = 1,
+
+        /// <summary>The match is over; results are shown until the next one starts.</summary>
+        Over = 2,
     }
 
     public enum RejectReason : byte
@@ -431,6 +445,131 @@ namespace Arena.Shared.Protocol
             obj is PlayerInfo other && other.PlayerId == PlayerId && other.Name == Name && other.IsGuest == IsGuest;
 
         public override int GetHashCode() => HashCode.Combine(PlayerId, Name, IsGuest);
+    }
+
+    /// <summary>
+    /// Which phase the match is in and the server tick it ends on. Sent when
+    /// the phase changes and to each newcomer. Clients count down using the
+    /// ticks in world updates, so no clock needs to be shared.
+    /// </summary>
+    public sealed class MatchState : IMessage
+    {
+        public MatchState(MatchPhase phase, uint phaseEndsAtTick)
+        {
+            Phase = phase;
+            PhaseEndsAtTick = phaseEndsAtTick;
+        }
+
+        public MatchPhase Phase { get; }
+
+        /// <summary>0 while waiting, which has no end time.</summary>
+        public uint PhaseEndsAtTick { get; }
+
+        public MessageType Type => MessageType.MatchState;
+
+        public void WriteBody(PacketWriter writer)
+        {
+            writer.WriteByte((byte)Phase);
+            writer.WriteUInt32(PhaseEndsAtTick);
+        }
+
+        internal static bool TryRead(ref PacketReader reader, out MatchState? message)
+        {
+            message = null;
+            if (!reader.TryReadByte(out byte phase) || !Enum.IsDefined(typeof(MatchPhase), phase)) return false;
+            if (!reader.TryReadUInt32(out uint endsAt)) return false;
+            message = new MatchState((MatchPhase)phase, endsAt);
+            return true;
+        }
+
+        public override bool Equals(object? obj) =>
+            obj is MatchState other && other.Phase == Phase && other.PhaseEndsAtTick == PhaseEndsAtTick;
+
+        public override int GetHashCode() => HashCode.Combine(Phase, PhaseEndsAtTick);
+    }
+
+    /// <summary>One line of the results board.</summary>
+    public readonly struct ResultRow : IEquatable<ResultRow>
+    {
+        public ResultRow(int playerId, string name, int kills, int deaths, bool isGuest, bool leftEarly)
+        {
+            if (playerId <= 0) throw new ArgumentOutOfRangeException(nameof(playerId));
+            if (name.Length == 0 || name.Length > PlayerInfo.MaxNameLength) throw new ArgumentException("Bad name length.", nameof(name));
+            PlayerId = playerId;
+            Name = name;
+            Kills = Math.Min(Math.Max(kills, 0), ushort.MaxValue);
+            Deaths = Math.Min(Math.Max(deaths, 0), ushort.MaxValue);
+            IsGuest = isGuest;
+            LeftEarly = leftEarly;
+        }
+
+        public int PlayerId { get; }
+
+        /// <summary>Included because players who left have no <see cref="PlayerInfo"/> any more.</summary>
+        public string Name { get; }
+
+        public int Kills { get; }
+        public int Deaths { get; }
+        public bool IsGuest { get; }
+        public bool LeftEarly { get; }
+
+        public bool Equals(ResultRow other) =>
+            PlayerId == other.PlayerId && Name == other.Name && Kills == other.Kills && Deaths == other.Deaths &&
+            IsGuest == other.IsGuest && LeftEarly == other.LeftEarly;
+
+        public override bool Equals(object? obj) => obj is ResultRow other && Equals(other);
+        public override int GetHashCode() => HashCode.Combine(PlayerId, Name, Kills, Deaths, IsGuest, LeftEarly);
+    }
+
+    /// <summary>The final scores when a match ends, best first.</summary>
+    public sealed class MatchResults : IMessage
+    {
+        /// <summary>Enough for a full arena plus several who left; keeps the packet well under the size limit.</summary>
+        public const int MaxRows = 12;
+
+        private const byte GuestFlag = 1;
+        private const byte LeftEarlyFlag = 2;
+
+        public MatchResults(IReadOnlyList<ResultRow> rows)
+        {
+            if (rows.Count > MaxRows) throw new ArgumentException($"At most {MaxRows} rows.", nameof(rows));
+            Rows = rows;
+        }
+
+        public IReadOnlyList<ResultRow> Rows { get; }
+        public MessageType Type => MessageType.MatchResults;
+
+        public void WriteBody(PacketWriter writer)
+        {
+            writer.WriteByte((byte)Rows.Count);
+            foreach (var row in Rows)
+            {
+                writer.WriteInt32(row.PlayerId);
+                writer.WriteUInt16((ushort)row.Kills);
+                writer.WriteUInt16((ushort)row.Deaths);
+                writer.WriteByte((byte)((row.IsGuest ? GuestFlag : 0) | (row.LeftEarly ? LeftEarlyFlag : 0)));
+                writer.WriteAscii(row.Name, PlayerInfo.MaxNameLength);
+            }
+        }
+
+        internal static bool TryRead(ref PacketReader reader, out MatchResults? message)
+        {
+            message = null;
+            if (!reader.TryReadByte(out byte count) || count > MaxRows) return false;
+
+            var rows = new ResultRow[count];
+            for (int i = 0; i < count; i++)
+            {
+                if (!reader.TryReadInt32(out int id) || id <= 0) return false;
+                if (!reader.TryReadUInt16(out ushort kills) || !reader.TryReadUInt16(out ushort deaths)) return false;
+                if (!reader.TryReadByte(out byte flags) || (flags & ~(GuestFlag | LeftEarlyFlag)) != 0) return false;
+                if (!reader.TryReadAscii(PlayerInfo.MaxNameLength, out string name) || name.Length == 0) return false;
+                rows[i] = new ResultRow(id, name, kills, deaths, (flags & GuestFlag) != 0, (flags & LeftEarlyFlag) != 0);
+            }
+
+            message = new MatchResults(rows);
+            return true;
+        }
     }
 
     /// <summary>A player disconnected, so clients should remove them.</summary>

@@ -95,6 +95,9 @@ public sealed class World
     /// <summary>Damage per hit. 0 makes a target-practice mode where hits register but nobody dies.</summary>
     public int ShotDamage { get; set; } = Combat.ShotDamage;
 
+    /// <summary>Off between matches, while the results are shown: fire inputs do nothing.</summary>
+    public bool ShootingAllowed { get; set; } = true;
+
     /// <summary>Shots fired since the last <see cref="TakeShots"/>.</summary>
     public IReadOnlyList<ShotResult> PendingShots => _shots;
 
@@ -111,6 +114,24 @@ public sealed class World
     }
 
     public bool RemovePlayer(int id) => _players.Remove(id);
+
+    /// <summary>
+    /// A fresh start for a new match: scores back to zero, everyone at full
+    /// health, and the dead back in the game now. Living players stay where
+    /// they are, so nobody's screen jumps.
+    /// </summary>
+    public void ResetForNewMatch()
+    {
+        _hitsThisTick.Clear();
+        foreach (var player in _players.Values)
+        {
+            if (!player.IsAlive)
+                Respawn(player);
+            player.Health = Combat.MaxHealth;
+            player.Kills = 0;
+            player.Deaths = 0;
+        }
+    }
 
     /// <summary>Queues one tick of keys only (no shooting).</summary>
     public bool QueueInput(int id, uint sequence, InputFlags keys) => QueueInput(id, sequence, new PlayerInput(keys));
@@ -208,7 +229,7 @@ public sealed class World
         var origin = player.Position;
         player.Position = Movement.Step(player.Position, input.Keys, GameConstants.TickDelta);
 
-        if (input.Fire && (player.LastShotSequence == 0 || sequence >= player.LastShotSequence + Combat.FireCooldownTicks))
+        if (input.Fire && ShootingAllowed && (player.LastShotSequence == 0 || sequence >= player.LastShotSequence + Combat.FireCooldownTicks))
         {
             player.LastShotSequence = sequence;
             Fire(player, origin, input);

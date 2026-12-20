@@ -16,6 +16,9 @@ var builder = WebApplication.CreateBuilder(args);
 if (string.IsNullOrEmpty(builder.Configuration["Auth:TokenKey"]) &&
     Environment.GetEnvironmentVariable("ARENA_TOKEN_KEY") is { Length: > 0 } sharedKey)
     builder.Configuration["Auth:TokenKey"] = sharedKey;
+if (string.IsNullOrEmpty(builder.Configuration["Auth:ServerKey"]) &&
+    Environment.GetEnvironmentVariable("ARENA_SERVER_KEY") is { Length: > 0 } serverKey)
+    builder.Configuration["Auth:ServerKey"] = serverKey;
 
 builder.Services.AddOptions<AuthOptions>().BindConfiguration(AuthOptions.Section);
 builder.Services.AddSingleton(TimeProvider.System);
@@ -67,6 +70,7 @@ app.UseRateLimiter();
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapAccountEndpoints();
+app.MapMatchEndpoints();
 
 app.Run();
 

@@ -28,6 +28,7 @@ public sealed class ManualClock : TimeProvider
 public sealed class ApiFactory : WebApplicationFactory<Program>
 {
     public const string TestKey = "dGhpcyBpcyBhIDMyIGJ5dGUgdGVzdCBrZXkgISEhISE="; // 32 bytes, tests only
+    public const string TestServerKey = "game server key for tests only";
 
     private readonly SqliteConnection _keepAlive;
     private readonly Dictionary<string, string?> _settings;
@@ -36,7 +37,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
 
     /// <param name="databaseName">Factories given the same name share a database.</param>
     public ApiFactory(string? databaseName = null, int iterations = 1000, int requestsPerMinute = 1000,
-        string? tokenKey = TestKey, string environment = "Testing")
+        string? tokenKey = TestKey, string environment = "Testing", string? serverKey = TestServerKey)
     {
         // An in-memory database lives while at least one connection to it is open.
         string connectionString = $"Data Source=file:{databaseName ?? Guid.NewGuid().ToString()}?mode=memory&cache=shared";
@@ -50,6 +51,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
             ["Auth:TokenKey"] = tokenKey,
             ["Auth:PasswordIterations"] = iterations.ToString(),
             ["Auth:RequestsPerMinutePerAddress"] = requestsPerMinute.ToString(),
+            ["Auth:ServerKey"] = serverKey,
         };
     }
 

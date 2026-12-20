@@ -127,6 +127,23 @@ namespace Arena.Client
         /// <summary>Every player's health (0 = dead, waiting to respawn), from the newest update.</summary>
         public IReadOnlyDictionary<int, int> Health => _health;
 
+        /// <summary>Waiting for players, playing, or showing results.</summary>
+        public MatchPhase MatchPhase { get; private set; } = MatchPhase.Waiting;
+
+        /// <summary>Server tick the current phase ends on (0 while waiting).</summary>
+        public uint PhaseEndsAtTick { get; private set; }
+
+        /// <summary>Seconds until the phase ends, counted with the server's ticks; 0 while waiting.</summary>
+        public float PhaseSecondsLeft => PhaseEndsAtTick == 0 || LatestTick >= PhaseEndsAtTick
+            ? 0f
+            : (PhaseEndsAtTick - LatestTick) / (float)GameConstants.TickRate;
+
+        /// <summary>The final scores of the last match, best first; null until one ends.</summary>
+        public MatchResults? LastResults { get; private set; }
+
+        /// <summary>Raised when a match ends, with its results.</summary>
+        public event Action<MatchResults>? MatchEnded;
+
         /// <summary>Every player's name and whether they are a guest, sent once when they join.</summary>
         public IReadOnlyDictionary<int, PlayerInfo> Names => _names;
 
@@ -214,7 +231,8 @@ namespace Arena.Client
             // Move ourselves now instead of waiting for the server's answer.
             _predictor.ApplyInput(sequence, keys);
 
-            if (input.Fire && LocalHealth > 0 &&
+            // Between matches the server ignores shots, so don't draw any.
+            if (input.Fire && LocalHealth > 0 && MatchPhase != MatchPhase.Over &&
                 (_lastShotSequence == 0 || sequence >= _lastShotSequence + Combat.FireCooldownTicks))
             {
                 _lastShotSequence = sequence;
@@ -335,6 +353,8 @@ namespace Arena.Client
             _healthHistory.Clear();
             _kills.Clear();
             _names.Clear();
+            MatchPhase = MatchPhase.Waiting;
+            PhaseEndsAtTick = 0;
             _shotsToShow.Clear();
         }
 
@@ -371,6 +391,16 @@ namespace Arena.Client
                     _health.Remove(left.PlayerId);
                     _kills.Remove(left.PlayerId);
                     _names.Remove(left.PlayerId);
+                    break;
+
+                case MatchState state:
+                    MatchPhase = state.Phase;
+                    PhaseEndsAtTick = state.PhaseEndsAtTick;
+                    break;
+
+                case MatchResults results:
+                    LastResults = results;
+                    MatchEnded?.Invoke(results);
                     break;
 
                 case PlayerInfo info:

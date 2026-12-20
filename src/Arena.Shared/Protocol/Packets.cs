@@ -6,7 +6,7 @@ namespace Arena.Shared.Protocol
     public static class Packets
     {
         /// <summary>Bump this whenever any message layout changes.</summary>
-        public const ushort ProtocolVersion = 4;
+        public const ushort ProtocolVersion = 5;
 
         /// <summary>Anything bigger can't be a valid message, so it's dropped unread.</summary>
         public const int MaxPacketSize = 512;
@@ -50,6 +50,10 @@ namespace Arena.Shared.Protocol
                     ok = PlayerLeft.TryRead(ref reader, out var left); message = left; break;
                 case MessageType.PlayerInfo:
                     ok = PlayerInfo.TryRead(ref reader, out var info); message = info; break;
+                case MessageType.MatchState:
+                    ok = MatchState.TryRead(ref reader, out var state); message = state; break;
+                case MessageType.MatchResults:
+                    ok = MatchResults.TryRead(ref reader, out var results); message = results; break;
                 case MessageType.Shot:
                     ok = Shot.TryRead(ref reader, out var shot); message = shot; break;
                 default:

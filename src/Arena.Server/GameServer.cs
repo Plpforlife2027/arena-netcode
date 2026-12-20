@@ -8,7 +8,13 @@ namespace Arena.Server;
 /// Connects network events to the game: who has joined, what input they
 /// sent, and what everyone should be told. Knows nothing about sockets.
 /// </summary>
-public sealed class GameServer(World world, ITransport transport, Action<string>? log = null, JoinRules? rules = null)
+public sealed class GameServer(
+    World world,
+    ITransport transport,
+    Action<string>? log = null,
+    JoinRules? rules = null,
+    MatchRules? matchRules = null,
+    IMatchReporter? reporter = null)
 {
     /// <summary>Malformed packets allowed before a connection is kicked.</summary>
     public const int MaxBadPackets = 10;
@@ -30,6 +36,9 @@ public sealed class GameServer(World world, ITransport transport, Action<string>
     private readonly Dictionary<int, Connection> _connections = new();
     private readonly Action<string> _log = log ?? (_ => { });
     private readonly JoinRules _rules = rules ?? JoinRules.GuestsOnly;
+    private readonly MatchDirector _match = new(world, matchRules);
+
+    public MatchDirector Match => _match;
 
     public World World => world;
     public int ConnectionCount => _connections.Count;
@@ -44,6 +53,7 @@ public sealed class GameServer(World world, ITransport transport, Action<string>
         if (!_connections.Remove(connectionId, out var connection) || connection.PlayerId is not int playerId)
             return;
 
+        _match.PlayerLeaving(playerId); // Before removing, so their score is kept.
         world.RemovePlayer(playerId);
         _log($"player {playerId} left");
         Broadcast(Packets.Encode(new PlayerLeft(playerId)), Delivery.Reliable);
@@ -90,7 +100,11 @@ public sealed class GameServer(World world, ITransport transport, Action<string>
             return;
 
         for (int i = 0; i < steps; i++)
+        {
             world.Step();
+            if (_match.AfterStep(out var finished))
+                OnMatchPhaseChanged(finished);
+        }
 
         KickClientsThatNeverJoined();
 
@@ -179,6 +193,30 @@ public sealed class GameServer(World world, ITransport transport, Action<string>
                 transport.Send(connectionId, Packets.Encode(info), Delivery.Reliable);
         }
         Broadcast(Packets.Encode(connection.Info), Delivery.Reliable);
+
+        _match.PlayerJoined(player.Id, connection.AccountId, connection.Info.Name);
+        transport.Send(connectionId, Packets.Encode(_match.State), Delivery.Reliable);
+    }
+
+    private void OnMatchPhaseChanged(MatchResult? finished)
+    {
+        Broadcast(Packets.Encode(_match.State), Delivery.Reliable);
+
+        if (finished is null)
+        {
+            if (_match.Phase == MatchPhase.Playing)
+                _log($"match started with {world.Players.Count} players");
+            return;
+        }
+
+        var rows = finished.Ranked
+            .Take(MatchResults.MaxRows)
+            .Select(p => new ResultRow(p.PlayerId, p.Name, p.Kills, p.Deaths, p.IsGuest, p.LeftEarly))
+            .ToList();
+        Broadcast(Packets.Encode(new MatchResults(rows)), Delivery.Reliable);
+
+        _log($"match over: " + string.Join(", ", finished.Ranked.Select(p => $"{p.Name} {p.Kills}/{p.Deaths}{(p.LeftEarly ? " (left)" : "")}")));
+        reporter?.Report(finished);
     }
 
     private void Reject(int connectionId, RejectReason reason)

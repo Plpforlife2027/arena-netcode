@@ -24,6 +24,10 @@ public class ProtocolTests
         new PlayerInfo(3, "Benny_Lizardo", isGuest: false),
         new PlayerInfo(12, "Guest 12", isGuest: true),
         new JoinRejected(RejectReason.LoggedInElsewhere),
+        new MatchState(MatchPhase.Playing, 5400),
+        new MatchState(MatchPhase.Waiting, 0),
+        new MatchResults([new ResultRow(1, "Benny", 3, 1, false, false), new ResultRow(2, "Guest 2", 0, 3, true, true)]),
+        new MatchResults([]),
     };
 
     [Theory]
@@ -162,7 +166,7 @@ public class ProtocolTests
             var bytes = new byte[random.Next(0, 80)];
             random.NextBytes(bytes);
             if (bytes.Length > 0 && random.Next(2) == 0)
-                bytes[0] = (byte)random.Next(1, 15); // Often start with a real type to reach deeper code.
+                bytes[0] = (byte)random.Next(1, 18); // Often start with a real type to reach deeper code.
 
             Packets.TryDecode(bytes, out _); // Must return, never throw.
         }

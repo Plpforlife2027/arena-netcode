@@ -10,14 +10,23 @@ using Arena.Shared.Auth;
 // key as the web service, and players who logged in appear under their
 // usernames. Without it, everyone joins as a guest. --login-required turns
 // guests away.
+//
+// Match results: --api http://localhost:5080 plus the environment variable
+// ARENA_SERVER_KEY (the same as the web service's) sends every finished
+// match to the web service.
 
-const string Usage = "Usage: Arena.Server [port] [--public] [--login-required]";
+const string Usage = "Usage: Arena.Server [port] [--public] [--login-required] [--api http://host:5080] [--match-seconds 180]";
 int port = 9050;
 bool allowRemote = false;
 bool loginRequired = false;
-foreach (var arg in args)
+string? apiUrl = null;
+int matchSeconds = 180;
+for (int i = 0; i < args.Length; i++)
 {
+    string arg = args[i];
     if (arg == "--public") allowRemote = true;
+    else if (arg == "--match-seconds" && i + 1 < args.Length && int.TryParse(args[++i], out int s) && s is >= 10 and <= 3600) matchSeconds = s;
+    else if (arg == "--api" && i + 1 < args.Length && Uri.TryCreate(args[++i], UriKind.Absolute, out var api)) apiUrl = api.ToString();
     else if (arg == "--login-required") loginRequired = true;
     else if (int.TryParse(arg, out int p) && p is > 0 and < 65536) port = p;
     else
@@ -59,7 +68,20 @@ void Log(string message) => Console.WriteLine($"{DateTime.Now:HH:mm:ss} {message
 
 var world = new World();
 using var transport = new LiteNetTransport();
-var server = new GameServer(world, transport, Log, rules);
+HttpMatchReporter? reporter = null;
+if (apiUrl is not null)
+{
+    string? serverKey = Environment.GetEnvironmentVariable("ARENA_SERVER_KEY");
+    if (string.IsNullOrWhiteSpace(serverKey))
+    {
+        Console.Error.WriteLine("--api needs ARENA_SERVER_KEY, the key the web service expects from game servers.");
+        return 1;
+    }
+    reporter = new HttpMatchReporter(new HttpClient { BaseAddress = new Uri(apiUrl), Timeout = TimeSpan.FromSeconds(10) }, serverKey, Log);
+}
+
+var matchRules = new MatchRules { MatchTicks = matchSeconds * GameConstants.TickRate };
+var server = new GameServer(world, transport, Log, rules, matchRules, reporter);
 transport.Attach(server);
 transport.Start(port, allowRemote);
 
@@ -72,6 +94,7 @@ var lastReport = clock.Elapsed;
 Log($"Arena server on UDP port {transport.Port} ({(allowRemote ? "open to the network" : "this PC only")}), " +
     $"{GameConstants.TickRate} ticks per second. " +
     (tokenKey is null ? "No ARENA_TOKEN_KEY, so everyone joins as a guest. " : loginRequired ? "Logged-in players only. " : "Accounts on; guests allowed. ") +
+    (reporter is null ? "Match results are not reported (no --api). " : $"Match results go to {apiUrl}. ") +
     "Press Ctrl+C to stop.");
 
 while (!stop.IsCancellationRequested)
@@ -100,4 +123,6 @@ while (!stop.IsCancellationRequested)
 }
 
 Log($"Server stopped after {world.Tick} ticks.");
+if (reporter is not null)
+    await reporter.DisposeAsync(); // Let reports still waiting go out.
 return 0;
