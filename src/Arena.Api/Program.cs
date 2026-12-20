@@ -1,0 +1,68 @@
+using System.Threading.RateLimiting;
+using Arena.Api;
+using Arena.Api.Data;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+
+// The web service for everything outside a match: accounts now; matchmaking,
+// match results and the leaderboard later. Players use it through HTTP; the
+// game server trusts the tokens it signs without calling it.
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.AddOptions<AuthOptions>().BindConfiguration(AuthOptions.Section);
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton(sp => new PasswordHasher(sp.GetRequiredService<IOptions<AuthOptions>>().Value.PasswordIterations));
+builder.Services.AddSingleton<TokenService>();
+builder.Services.AddSingleton<LoginThrottle>();
+
+// Read the connection string when the database is first used, not now, so
+// tests (and later Docker) can supply their own.
+builder.Services.AddDbContext<ArenaDb>((services, options) =>
+    options.UseSqlite(services.GetRequiredService<IConfiguration>().GetConnectionString("Arena") ?? "Data Source=arena.db"));
+
+builder.Services.AddAuthentication(TokenAuthenticationHandler.SchemeName)
+    .AddScheme<AuthenticationSchemeOptions, TokenAuthenticationHandler>(TokenAuthenticationHandler.SchemeName, null);
+builder.Services.AddAuthorization();
+
+// Errors come back as standard JSON "problem details".
+builder.Services.AddProblemDetails();
+
+// Slows guessing and mass sign-ups from one address. (Behind a proxy every
+// request would share the proxy's address; step 4 deals with that.)
+builder.Services.AddRateLimiter(limiter =>
+{
+    limiter.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    limiter.AddPolicy(AccountEndpoints.RateLimitPolicy, context =>
+    {
+        int perMinute = context.RequestServices.GetRequiredService<IOptions<AuthOptions>>().Value.RequestsPerMinutePerAddress;
+        return RateLimitPartition.GetFixedWindowLimiter(
+            context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions { PermitLimit = perMinute, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 });
+    });
+});
+
+var app = builder.Build();
+
+// Fail now, not at the first log-in, if the signing key is missing or bad.
+app.Services.GetRequiredService<TokenService>();
+
+// Make the tables if the database is new. (With PostgreSQL in step 4 this
+// becomes EF Core migrations, which can also change existing tables.)
+using (var scope = app.Services.CreateScope())
+    scope.ServiceProvider.GetRequiredService<ArenaDb>().Database.EnsureCreated();
+
+app.UseExceptionHandler();
+app.UseStatusCodePages();
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseRateLimiter();
+
+app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
+app.MapAccountEndpoints();
+
+app.Run();
+
+/// <summary>Visible to the tests, which start the whole service in memory.</summary>
+public partial class Program;

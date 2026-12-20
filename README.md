@@ -8,7 +8,8 @@ send input, and code that hides network lag.
 > other move smoothly, and stay playable on a laggy, lossy connection. Your
 > own player responds instantly thanks to client-side prediction, and you can
 > shoot each other, with hits judged by what the shooter saw (lag
-> compensation). Next: accounts and matchmaking.
+> compensation). Step 3 has begun: a web service for player accounts. Next:
+> the game server checks who is joining.
 
 ![Two players in the arena; your own player has a white ring](docs/two-clients.png)
 
@@ -185,6 +186,43 @@ Two things the measurements showed:
   about 10 seconds to settle. The real delay doesn't change, which a
   comparison run with no loss and a crashing client confirmed.
 
+## Accounts (web service)
+
+Step 3 adds a web service next to the game server, in
+[`src/Arena.Api`](src/Arena.Api): ASP.NET Core with minimal APIs, and
+Entity Framework Core over SQLite (one file, nothing to install; it moves to
+PostgreSQL with Docker in step 4).
+
+| Request | What it does |
+|---|---|
+| `POST /accounts` `{username, password}` | Makes an account: 201, or 400 with the reason, or 409 if the name is taken |
+| `POST /sessions` `{username, password}` | Logs in: 200 with a token valid for an hour, 401 if wrong, 429 if locked |
+| `GET /accounts/me` | Your account; needs `Authorization: Bearer <token>` |
+| `GET /accounts/{username}` | Anyone's public profile |
+
+How it's kept safe:
+
+- **Passwords** are stored only as salted PBKDF2-SHA512 hashes with 210,000
+  rounds ([`PasswordHasher`](src/Arena.Api/PasswordHasher.cs)), so each guess
+  against a stolen database costs about 0.1 s. The round count is stored with
+  each hash, and old hashes are upgraded at the next log-in.
+- **Tokens** are signed with HMAC-SHA256 using a key only the servers know
+  ([`AccessToken`](src/Arena.Shared/Auth/AccessToken.cs)). Changing any
+  character breaks the signature, so a token can be trusted without asking
+  the database. In part 2 the game server will check tokens the same way to
+  know who is joining.
+- **Guessing:** 5 wrong passwords lock that name for 5 minutes (short, so
+  nobody can keep a player locked out for long), and each address may try 30
+  times a minute.
+- **No clues about which names exist:** a wrong password and an unknown name
+  get the same answer, lock the same way, and take the same time (an unknown
+  name is still checked against a dummy hash). Measured: 83 ms against 85 ms.
+- **Names** can't differ only by letter case, enforced by a unique index in the
+  database, so even 20 sign-ups racing for one name produce exactly one
+  account (tested).
+- The signing key comes from settings (`Auth__TokenKey`). Outside development
+  the service refuses to start without one.
+
 ## Network protocol
 
 UDP via [LiteNetLib](https://github.com/RevenantX/LiteNetLib). Messages are
@@ -213,13 +251,14 @@ doesn't join within 5 seconds. It listens only on this PC unless started with
 
 | Folder | What it is |
 |---|---|
-| `src/Arena.Shared` | Movement rules and constants used by both sides |
+| `src/Arena.Shared` | Movement rules, constants, account rules and signed tokens, used by both sides |
 | `src/Arena.Shared/Protocol` | Message formats and safe decoding |
 | `src/Arena.Client` | Client networking: joins, sends keys 30 times a second, predicts your own movement, smooths everyone else's. Unity uses it as a DLL |
 | `client/ArenaClient` | Unity 6.3 project. Only reads keys and the mouse, and draws players, health bars and shot lines where the server says |
 | `src/Arena.Server` | Console app that runs the game. `GameServer` holds the logic; `LiteNetTransport` is the only part that touches the network |
 | `src/Arena.LagProxy` | Tool that adds ping, jitter and packet loss between clients and the server |
-| `tests/Arena.Tests` | 179 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy. Real-network tests run one at a time so their timings stay accurate |
+| `src/Arena.Api` | Web service for accounts (ASP.NET Core, EF Core, SQLite). Later also matchmaking and the leaderboard |
+| `tests/Arena.Tests` | 243 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy, and the web service running in memory with its own database. Real-network tests run one at a time so their timings stay accurate |
 
 ## Run it
 
@@ -229,6 +268,7 @@ Needs the [.NET 10 SDK](https://dotnet.microsoft.com/download).
 dotnet test
 dotnet run --project src/Arena.Server              # UDP port 9050, this PC only
 dotnet run --project src/Arena.Server -- 9050 --public  # allow other computers
+dotnet run --project src/Arena.Api                 # web service on http://localhost:5080
 ```
 
 **Play it.** `dotnet build` also copies the client libraries into the Unity
@@ -257,4 +297,10 @@ testing without a keyboard. Each copy logs a smoothness report every second.
 - [x] Step 2a: client-side prediction and server reconciliation
 - [x] Step 2b: combat (shooting, health, lag-compensated hits)
 - [ ] Step 3: accounts, matchmaking and leaderboard
+  - [x] Part 1: accounts web service (sign-up, log-in, signed tokens)
+  - [ ] Part 2: game server checks tokens; log-in screen in Unity
+  - [ ] Part 3: timed matches, results reported to the web service
+  - [ ] Part 4: matchmaking queue
+  - [ ] Part 5: skill ratings and leaderboard
+  - [ ] Part 6: React stats website
 - [ ] Step 4: deploy and load test

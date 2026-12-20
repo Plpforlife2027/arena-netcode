@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/Arena.Api/Arena.Api.csproj" />
     <Project Path="src/Arena.Client/Arena.Client.csproj" />
     <Project Path="src/Arena.LagProxy/Arena.LagProxy.csproj" />
     <Project Path="src/Arena.Server/Arena.Server.csproj" />

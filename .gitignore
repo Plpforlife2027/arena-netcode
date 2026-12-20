@@ -500,3 +500,8 @@ client/*.log
 # .meta files hold the IDs scenes use to find scripts, and Packages/ lists dependencies.
 !client/ArenaClient/**/*.meta
 !client/ArenaClient/Packages/*
+
+# Local SQLite databases made by the web service
+*.db
+*.db-shm
+*.db-wal
