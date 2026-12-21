@@ -1,0 +1,79 @@
+name: Checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push makes the older run pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: C# tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: arena
+          POSTGRES_PASSWORD: only-for-this-run
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U arena" --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      ARENA_TEST_DB: Host=localhost;Username=arena;Password=only-for-this-run
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet build
+      - run: dotnet test --no-build --logger "console;verbosity=normal"
+
+  site:
+    name: Stats site
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  docker:
+    name: Docker images, run together
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Make secrets for this run
+        run: |
+          {
+            echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"
+            echo "ARENA_TOKEN_KEY=$(openssl rand -base64 32)"
+            echo "ARENA_SERVER_KEY=$(openssl rand -base64 32)"
+          } > .env
+      - run: docker compose build
+      - run: docker compose up --detach --wait --wait-timeout 120
+      - name: Use the running game
+        run: bash .github/smoke-test.sh
+      - name: Logs, if something failed
+        if: failure()
+        run: docker compose ps --all; docker compose logs

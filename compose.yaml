@@ -1,0 +1,64 @@
+# The whole game: database, web service, two game servers and the stats site.
+#   docker compose up --build
+# Needs a .env file with the secrets; see README, "With Docker".
+name: arena
+
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: arena
+      POSTGRES_DB: arena
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+    volumes:
+      - db-data:/var/lib/postgresql # Outlives the container, so accounts and matches do too.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U arena -d arena -h 127.0.0.1"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    # No ports: only the other containers can reach the database.
+
+  api:
+    build: { context: ., target: api }
+    environment:
+      ConnectionStrings__Arena: Host=db;Database=arena;Username=arena;Password=${POSTGRES_PASSWORD}
+      ARENA_TOKEN_KEY: ${ARENA_TOKEN_KEY:?set it in .env}
+      ARENA_SERVER_KEY: ${ARENA_SERVER_KEY:?set it in .env}
+      Cors__AllowedOrigins__0: ${ARENA_SITE_URL:-http://localhost:5173}
+    ports:
+      - "${ARENA_BIND:-127.0.0.1}:5080:8080"
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+
+  arena-1: &game-server
+    build: { context: ., target: server }
+    command: ["9050", "--public", "--api", "http://api:8080", "--matchmaking", "--name", "Arena-1", "--address", "${ARENA_ADDRESS:-127.0.0.1}"]
+    environment:
+      ARENA_TOKEN_KEY: ${ARENA_TOKEN_KEY}
+      ARENA_SERVER_KEY: ${ARENA_SERVER_KEY}
+    ports:
+      - "${ARENA_BIND:-127.0.0.1}:9050:9050/udp"
+    depends_on:
+      api: { condition: service_healthy }
+    restart: unless-stopped
+
+  arena-2:
+    <<: *game-server
+    command: ["9051", "--public", "--api", "http://api:8080", "--matchmaking", "--name", "Arena-2", "--address", "${ARENA_ADDRESS:-127.0.0.1}"]
+    ports:
+      - "${ARENA_BIND:-127.0.0.1}:9051:9051/udp"
+
+  site:
+    build:
+      context: site
+      args:
+        VITE_API_URL: ${ARENA_API_URL:-http://localhost:5080}
+    ports:
+      - "${ARENA_BIND:-127.0.0.1}:5173:8080"
+    restart: unless-stopped
+
+volumes:
+  db-data:

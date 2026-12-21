@@ -1,0 +1,5 @@
+# Only the source code goes to Docker, never keys or build output.
+*
+!src
+**/bin
+**/obj

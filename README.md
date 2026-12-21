@@ -1,5 +1,7 @@
 # Arena Netcode
 
+[![Checks](https://github.com/Plpforlife2027/arena-netcode/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/Plpforlife2027/arena-netcode/actions/workflows/checks.yml)
+
 A small online multiplayer arena game, built to learn and show how real-time
 game networking works: a server that decides what happens, clients that only
 send input, and code that hides network lag.
@@ -12,8 +14,9 @@ send input, and code that hides network lag.
 > players of similar skill and sends them to a free game server, and every
 > timed match updates Elo ratings, shown on a React stats site. Measured
 > with 10,000 players and 50,000 matches ([Measurements](#measurements)).
-> Step 4 is under way: the data is now in PostgreSQL. Next: Docker images
-> built and tested on GitHub, a load test, and putting it online.
+> Step 4 is under way: the data is in PostgreSQL, and everything but the
+> Unity game runs in Docker, tested on GitHub at every push. Next: a load test,
+> and putting it online.
 
 ![Two players in the arena; your own player has a white ring](docs/two-clients.png)
 
@@ -526,6 +529,32 @@ The wait has three parts:
 The second part could shrink if the web service could tell game servers
 right away instead of waiting for their check-in.
 
+## Docker and automatic checks
+
+[`compose.yaml`](compose.yaml) starts five containers: PostgreSQL, the web
+service, two game servers and the stats site.
+
+- **Small images.** They are compiled in one stage with the full SDK, and only
+  the result is copied into the final image. Nothing in our images runs as root.
+- **Started in order.** The web service waits until the database answers, and
+  the game servers wait until the web service does.
+- **Only what's needed is open.** The database can't be reached from outside,
+  and the rest only from this PC unless you say otherwise.
+- **No secrets in Git.** Passwords and keys come from a `.env` file, which Git
+  and Docker builds both ignore. Without them, nothing starts.
+- **Stopping cleanly.** Docker stops a program with SIGTERM. The game server
+  used to handle only Ctrl+C, so it would have been cut off with match results
+  still waiting to be sent. Now it finishes sending them first.
+
+On every push, [GitHub Actions](.github/workflows/checks.yml) runs three jobs:
+
+1. All C# tests, on Linux, against a real PostgreSQL.
+2. The stats site's lint, tests and build.
+3. The Docker images: it builds them, starts everything, and
+   [uses it](.github/smoke-test.sh). Four players sign up, the matchmaker sends
+   them to a game server, and results are stored. Then every container is
+   replaced, and the data must still be there.
+
 ## Network protocol
 
 UDP via [LiteNetLib](https://github.com/RevenantX/LiteNetLib). Messages are
@@ -565,10 +594,39 @@ doesn't join within 5 seconds. It listens only on this PC unless started with
 | `src/Arena.LagProxy` | Tool that adds ping, jitter and packet loss between clients and the server |
 | `src/Arena.Bench` | Measuring tool for the web service: fills a test database, then times pages, match reports and matchmaking |
 | `src/Arena.Api` | Web service (ASP.NET Core, EF Core, PostgreSQL): accounts, match results, matchmaking, ratings and the leaderboard |
+| `compose.yaml`, `Dockerfile`, `site/Dockerfile` | Everything but the Unity game, in Docker |
+| `.github` | The checks GitHub runs on every push |
 | `site` | Stats website (React, TypeScript, Vite): leaderboard, players, matches and live game servers. 25 tests (Vitest, React Testing Library) |
 | `tests/Arena.Tests` | 369 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy, and the web service running in memory, where every test gets its own real PostgreSQL database. Real-network tests run one at a time so their timings stay accurate |
 
 ## Run it
+
+**With Docker**, for everything but the Unity game. Make the secrets once, in
+PowerShell:
+
+```powershell
+function New-Secret { $b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b) }
+@("POSTGRES_PASSWORD=$([guid]::NewGuid().ToString('N'))", "ARENA_TOKEN_KEY=$(New-Secret)", "ARENA_SERVER_KEY=$(New-Secret)") | Set-Content .env -Encoding ascii
+```
+
+or in a Linux or Mac shell:
+
+```bash
+printf 'POSTGRES_PASSWORD=%s\nARENA_TOKEN_KEY=%s\nARENA_SERVER_KEY=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -base64 32)" "$(openssl rand -base64 32)" > .env
+```
+
+Then start it all:
+
+```
+docker compose up --build
+```
+
+The stats site is on <http://localhost:5173>. Start the Unity game, log in and
+press **Find match**. `docker compose down` stops everything and keeps the data;
+adding `--volumes` deletes the data too. [`.env.example`](.env.example) shows
+how to let other computers in.
+
+**Without Docker:**
 
 Needs the [.NET 10 SDK](https://dotnet.microsoft.com/download), and
 [PostgreSQL](https://www.postgresql.org/download/) (18 used here) for the web
@@ -706,6 +764,6 @@ testing without a keyboard. Each copy logs a smoothness report every second.
   - [x] Part 7: architecture diagram and measurements
 - [ ] Step 4: deploy and load test
   - [x] PostgreSQL with migrations and row locks
-  - [ ] Docker images, built and tested by GitHub Actions
+  - [x] Docker images, built and tested by GitHub Actions
   - [ ] Load test with bot players
   - [ ] Online

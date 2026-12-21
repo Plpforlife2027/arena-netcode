@@ -1,4 +1,5 @@
 ﻿using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Arena.Server;
 using Arena.Shared;
 using Arena.Shared.Auth;
@@ -80,6 +81,13 @@ Console.CancelKeyPress += (_, e) =>
     e.Cancel = true; // Let the loop finish cleanly instead of killing the process.
     stop.Cancel();
 };
+// Docker and Linux services ask a program to stop with SIGTERM, not Ctrl+C.
+// Treat it the same, so results still waiting to be reported go out first.
+using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, signal =>
+{
+    signal.Cancel = true;
+    stop.Cancel();
+});
 
 void Log(string message) => Console.WriteLine($"{DateTime.Now:HH:mm:ss} {message}");
 
