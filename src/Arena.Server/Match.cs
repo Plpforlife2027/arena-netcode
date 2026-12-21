@@ -10,6 +10,13 @@ public sealed class MatchRules
     public int MatchTicks { get; init; } = 3 * 60 * GameConstants.TickRate;
     public int ResultsTicks { get; init; } = 10 * GameConstants.TickRate;
 
+    /// <summary>
+    /// A match that ends early because players left, before this much play
+    /// (30 s), isn't rated or stored: a few seconds say nothing about skill.
+    /// A match that runs its full time always counts, however short.
+    /// </summary>
+    public int MinRatedTicks { get; init; } = 30 * GameConstants.TickRate;
+
     public static MatchRules Default { get; } = new();
 }
 
@@ -25,6 +32,9 @@ public sealed record PlayerResult(int PlayerId, int? AccountId, string Name, int
 /// </summary>
 public sealed record MatchResult(Guid Id, DateTimeOffset StartedAt, DateTimeOffset EndedAt, IReadOnlyList<PlayerResult> Players)
 {
+    /// <summary>False for a match that ended early, too soon to count: shown to players, not reported.</summary>
+    public bool Rated { get; init; } = true;
+
     /// <summary>Best first: most kills, then fewest deaths.</summary>
     public IEnumerable<PlayerResult> Ranked => Players.OrderByDescending(p => p.Kills).ThenBy(p => p.Deaths);
 }
@@ -50,6 +60,7 @@ public sealed class MatchDirector(World world, MatchRules? rules = null, Func<Da
     private readonly Dictionary<int, (int? AccountId, string Name)> _identities = new();
     private readonly Dictionary<int, Participant> _participants = new();
     private DateTimeOffset _startedAt;
+    private long _startedAtTick;
 
     public MatchPhase Phase { get; private set; } = MatchPhase.Waiting;
 
@@ -130,6 +141,7 @@ public sealed class MatchDirector(World world, MatchRules? rules = null, Func<Da
         }
 
         _startedAt = _clock();
+        _startedAtTick = world.Tick;
         Phase = MatchPhase.Playing;
         PhaseEndsAtTick = world.Tick + _rules.MatchTicks;
     }
@@ -142,6 +154,9 @@ public sealed class MatchDirector(World world, MatchRules? rules = null, Func<Da
                 CopyScore(playerId, participant);
         }
 
+        bool endedEarly = world.Tick < PhaseEndsAtTick;
+        bool tooShort = endedEarly && world.Tick - _startedAtTick < _rules.MinRatedTicks;
+
         world.ShootingAllowed = false;
         Phase = MatchPhase.Over;
         PhaseEndsAtTick = world.Tick + _rules.ResultsTicks;
@@ -149,7 +164,7 @@ public sealed class MatchDirector(World world, MatchRules? rules = null, Func<Da
         var players = _participants
             .Select(p => new PlayerResult(p.Key, p.Value.AccountId, p.Value.Name, p.Value.Kills, p.Value.Deaths, p.Value.Left))
             .ToList();
-        return new MatchResult(Guid.NewGuid(), _startedAt, _clock(), players);
+        return new MatchResult(Guid.NewGuid(), _startedAt, _clock(), players) { Rated = !tooShort };
     }
 
     private void CopyScore(int playerId, Participant participant)

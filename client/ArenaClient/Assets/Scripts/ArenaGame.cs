@@ -601,7 +601,7 @@ public sealed class ArenaGame : MonoBehaviour
         GUI.DrawTexture(area, _boardBackground); // Solid, so the game doesn't show through.
 
         GUILayout.BeginArea(new Rect(area.x + 20, area.y + 12, width - 40, height - 24));
-        GUILayout.Label("Match over", _boardTitle);
+        GUILayout.Label(results.Rated ? "Match over" : "Match ended early – not rated", _boardTitle);
         GUILayout.Space(6);
         Row("", "Player", "Kills", "Deaths");
         for (int i = 0; i < results.Rows.Count; i++)
@@ -617,10 +617,10 @@ public sealed class ArenaGame : MonoBehaviour
         void Row(string place, string player, string kills, string deaths)
         {
             GUILayout.BeginHorizontal();
-            GUILayout.Label(place, _boardRow, GUILayout.Width(30));
-            GUILayout.Label(player, _boardRow, GUILayout.Width(200));
-            GUILayout.Label(kills, _boardRow, GUILayout.Width(60));
-            GUILayout.Label(deaths, _boardRow, GUILayout.Width(60));
+            GUILayout.Label(place, _boardRow, GUILayout.Width(30), GUILayout.Height(26));
+            GUILayout.Label(player, _boardRow, GUILayout.Width(200), GUILayout.Height(26));
+            GUILayout.Label(kills, _boardRow, GUILayout.Width(60), GUILayout.Height(26));
+            GUILayout.Label(deaths, _boardRow, GUILayout.Width(60), GUILayout.Height(26));
             GUILayout.EndHorizontal();
         }
     }

@@ -533,17 +533,22 @@ namespace Arena.Shared.Protocol
         private const byte GuestFlag = 1;
         private const byte LeftEarlyFlag = 2;
 
-        public MatchResults(IReadOnlyList<ResultRow> rows)
+        public MatchResults(IReadOnlyList<ResultRow> rows, bool rated = true)
         {
             if (rows.Count > MaxRows) throw new ArgumentException($"At most {MaxRows} rows.", nameof(rows));
             Rows = rows;
+            Rated = rated;
         }
 
         public IReadOnlyList<ResultRow> Rows { get; }
+
+        /// <summary>False when the match ended early, too soon to count toward ratings.</summary>
+        public bool Rated { get; }
         public MessageType Type => MessageType.MatchResults;
 
         public void WriteBody(PacketWriter writer)
         {
+            writer.WriteByte(Rated ? (byte)1 : (byte)0);
             writer.WriteByte((byte)Rows.Count);
             foreach (var row in Rows)
             {
@@ -558,6 +563,7 @@ namespace Arena.Shared.Protocol
         internal static bool TryRead(ref PacketReader reader, out MatchResults? message)
         {
             message = null;
+            if (!reader.TryReadByte(out byte rated) || rated > 1) return false;
             if (!reader.TryReadByte(out byte count) || count > MaxRows) return false;
 
             var rows = new ResultRow[count];
@@ -570,7 +576,7 @@ namespace Arena.Shared.Protocol
                 rows[i] = new ResultRow(id, name, kills, deaths, (flags & GuestFlag) != 0, (flags & LeftEarlyFlag) != 0);
             }
 
-            message = new MatchResults(rows);
+            message = new MatchResults(rows, rated == 1);
             return true;
         }
     }

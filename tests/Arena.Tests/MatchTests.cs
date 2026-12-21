@@ -17,7 +17,7 @@ internal sealed class FakeReporter : IMatchReporter
 public class MatchTests
 {
     private static readonly byte[] Key = Encoding.UTF8.GetBytes("match tests signing key 32 bytes");
-    private static readonly MatchRules Short = new() { MinPlayers = 2, MatchTicks = 100, ResultsTicks = 20 };
+    private static readonly MatchRules Short = new() { MinPlayers = 2, MatchTicks = 100, ResultsTicks = 20, MinRatedTicks = 50 };
 
     private readonly FakeTransport _net = new();
     private readonly FakeReporter _reporter = new();
@@ -159,17 +159,56 @@ public class MatchTests
     {
         Join(1, 7, "Benny");
         Join(2, 8, "Ana");
-        Run(10, 1, 2);
+        Run(Short.MinRatedTicks + 10, 1, 2);
 
         _server.OnDisconnected(2);
         Run(1, 1);
 
         Assert.Equal(MatchPhase.Over, _server.Match.Phase);
         Assert.Single(_reporter.Reports);
+        Assert.True(Assert.Single(_net.SentTo<MatchResults>(1)).Rated);
 
         // Alone after the results: back to waiting, not a new match.
         Run(Short.ResultsTicks, 1);
         Assert.Equal(MatchPhase.Waiting, _server.Match.Phase);
+    }
+
+    [Fact]
+    public void EndingEarly_TooSoon_IsShownButNotRated()
+    {
+        Join(1, 7, "Benny");
+        Join(2, 8, "Ana");
+        Run(10, 1, 2);
+
+        _server.OnDisconnected(2); // A few seconds in: says nothing about skill.
+        Run(1, 1);
+
+        Assert.Equal(MatchPhase.Over, _server.Match.Phase);
+        Assert.Empty(_reporter.Reports);
+        Assert.False(Assert.Single(_net.SentTo<MatchResults>(1)).Rated);
+    }
+
+    [Fact]
+    public void AMatchThatRunsItsFullTime_AlwaysCounts_HoweverShort()
+    {
+        var net = new FakeTransport();
+        var reporter = new FakeReporter();
+        var rules = new MatchRules { MatchTicks = 20, ResultsTicks = 20, MinRatedTicks = 50 };
+        var server = new GameServer(new World(), net, matchRules: rules, reporter: reporter);
+        foreach (int c in new[] { 1, 2 })
+        {
+            server.OnConnected(c);
+            server.OnReceive(c, Packets.Encode(new JoinRequest(Packets.ProtocolVersion)));
+        }
+
+        for (uint t = 1; t <= 25; t++)
+        {
+            foreach (int c in new[] { 1, 2 })
+                server.OnReceive(c, Packets.Encode(new InputMessage(t, InputFlags.None)));
+            server.Update(1);
+        }
+
+        Assert.True(Assert.Single(reporter.Reports).Rated);
     }
 
     [Fact]
@@ -215,10 +254,14 @@ public class MatchTests
         Assert.Equal(original.Rows, ((MatchResults)decoded!).Rows);
 
         byte[] badFlags = (byte[])bytes.Clone();
-        badFlags[1 + 1 + 4 + 2 + 2] = 4; // An unknown flag in the first row.
+        badFlags[1 + 1 + 1 + 4 + 2 + 2] = 4; // An unknown flag in the first row (after type, rated, count, id, kills, deaths).
         Assert.False(Packets.TryDecode(badFlags, out _));
 
-        Assert.False(Packets.TryDecode([(byte)MessageType.MatchResults, MatchResults.MaxRows + 1], out _));
+        Assert.False(Packets.TryDecode([(byte)MessageType.MatchResults, 1, MatchResults.MaxRows + 1], out _));
+        Assert.False(Packets.TryDecode([(byte)MessageType.MatchResults, 2, 0], out _)); // "Rated" is 0 or 1.
+
+        Assert.True(Packets.TryDecode(Packets.Encode(new MatchResults([], rated: false)), out var unrated));
+        Assert.False(((MatchResults)unrated!).Rated);
         Assert.False(Packets.TryDecode([(byte)MessageType.MatchState, 3, 0, 0, 0, 0], out _)); // Unknown phase.
     }
 }

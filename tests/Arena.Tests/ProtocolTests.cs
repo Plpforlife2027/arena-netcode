@@ -29,6 +29,7 @@ public class ProtocolTests
         new MatchState(MatchPhase.Waiting, 0),
         new MatchResults([new ResultRow(1, "Benny", 3, 1, false, false), new ResultRow(2, "Guest 2", 0, 3, true, true)]),
         new MatchResults([]),
+        new MatchResults([new ResultRow(1, "Benny", 0, 0, false, true)], rated: false),
     };
 
     [Theory]

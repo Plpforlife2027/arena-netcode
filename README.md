@@ -274,7 +274,11 @@ using the server's tick numbers, so no clocks need to agree.
 - **Leaving doesn't hide a loss:** everyone who took part is in the results,
   including players who left, with their score when they left. That matters
   for the ratings in part 5.
-- **Ending early:** a match ends at once if only one player is left.
+- **Ending early:** a match ends at once if only one player is left. If
+  that happens in its first 30 seconds, the match isn't rated or stored: a
+  few seconds say nothing about skill. Players still see the scores, under
+  "Match ended early – not rated". A match that runs its full time always
+  counts, however short it is set to be.
 
 **Reporting results.** When a match ends, the game server sends it to the
 web service (`POST /matches`), proving it's a game server with a separate
@@ -358,7 +362,9 @@ Every logged-in player has an Elo rating, starting at 1000
   ratings in a match always add up to the same total (a test checks 1000
   random matches).
 - **Leaving is a loss** to everyone who stayed, whatever the score.
-  Otherwise leaving while ahead would protect a rating.
+  Otherwise leaving while ahead would protect a rating. (A match that
+  ends in its first 30 seconds because players left isn't rated at all;
+  see Matches.)
 - **Guests** have no rating and don't count.
 
 **Stored once, safely.** Ratings change in the same database save as the
@@ -392,7 +398,7 @@ hand-written binary, little-endian; the first byte is the message type.
 | Shot | server → client | reliable | tick, shooter, start and end of the shot line, who was hit | 29 B |
 | PlayerInfo | server → client | reliable, once per player | player id, name, whether a guest | 7 B + name |
 | MatchState | server → client | reliable, on change and to newcomers | phase (waiting, playing, over), tick it ends | 6 B |
-| MatchResults | server → client | reliable, at the end | each player: id, kills, deaths, guest or left early, name | 2 B + 10 B + name per player |
+| MatchResults | server → client | reliable, at the end | whether it counts for ratings; each player: id, kills, deaths, guest or left early, name | 3 B + 10 B + name per player |
 | PlayerLeft | server → client | reliable | player id | 5 B |
 
 **Handling bad clients.** Every packet is treated as untrusted. The decoder
@@ -415,7 +421,7 @@ doesn't join within 5 seconds. It listens only on this PC unless started with
 | `src/Arena.Server` | Console app that runs the game. `GameServer` holds the logic; `LiteNetTransport` is the only part that touches the network |
 | `src/Arena.LagProxy` | Tool that adds ping, jitter and packet loss between clients and the server |
 | `src/Arena.Api` | Web service for accounts (ASP.NET Core, EF Core, SQLite). Later also matchmaking and the leaderboard |
-| `tests/Arena.Tests` | 353 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy, and the web service running in memory with its own database. Real-network tests run one at a time so their timings stay accurate |
+| `tests/Arena.Tests` | 358 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy, and the web service running in memory with its own database. Real-network tests run one at a time so their timings stay accurate |
 
 ## Run it
 

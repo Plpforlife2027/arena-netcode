@@ -279,10 +279,18 @@ public sealed class GameServer(
             .Take(MatchResults.MaxRows)
             .Select(p => new ResultRow(p.PlayerId, p.Name, p.Kills, p.Deaths, p.IsGuest, p.LeftEarly))
             .ToList();
-        Broadcast(Packets.Encode(new MatchResults(rows)), Delivery.Reliable);
+        Broadcast(Packets.Encode(new MatchResults(rows, finished.Rated)), Delivery.Reliable);
 
-        _log($"match over: " + string.Join(", ", finished.Ranked.Select(p => $"{p.Name} {p.Kills}/{p.Deaths}{(p.LeftEarly ? " (left)" : "")}")));
-        reporter?.Report(finished);
+        string scores = string.Join(", ", finished.Ranked.Select(p => $"{p.Name} {p.Kills}/{p.Deaths}{(p.LeftEarly ? " (left)" : "")}"));
+        if (finished.Rated)
+        {
+            _log($"match over: {scores}");
+            reporter?.Report(finished);
+        }
+        else
+        {
+            _log($"match ended early, too soon to rate (not reported): {scores}");
+        }
     }
 
     private void Reject(int connectionId, RejectReason reason)
