@@ -7,7 +7,6 @@ using Arena.Api.Data;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
-using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -23,14 +22,14 @@ public sealed class ManualClock : TimeProvider
 
 /// <summary>
 /// Runs the whole web service in memory (no network port) with its own
-/// in-memory SQLite database and a hand-moved clock.
+/// PostgreSQL database (see TestDatabase) and a hand-moved clock.
 /// </summary>
 public sealed class ApiFactory : WebApplicationFactory<Program>
 {
     public const string TestKey = "dGhpcyBpcyBhIDMyIGJ5dGUgdGVzdCBrZXkgISEhISE="; // 32 bytes, tests only
     public const string TestServerKey = "game server key for tests only";
 
-    private readonly SqliteConnection _keepAlive;
+    private readonly string _database;
     private readonly Dictionary<string, string?> _settings;
 
     public ManualClock Clock { get; } = new();
@@ -40,10 +39,8 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         string? tokenKey = TestKey, string environment = "Testing", string? serverKey = TestServerKey,
         Dictionary<string, string?>? extraSettings = null)
     {
-        // An in-memory database lives while at least one connection to it is open.
-        string connectionString = $"Data Source=file:{databaseName ?? Guid.NewGuid().ToString()}?mode=memory&cache=shared";
-        _keepAlive = new SqliteConnection(connectionString);
-        _keepAlive.Open();
+        _database = $"{TestDatabase.Prefix}{databaseName ?? Guid.NewGuid().ToString("N")}";
+        string connectionString = TestDatabase.Create(_database);
 
         Environment = environment;
         _settings = new()
@@ -78,7 +75,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
     {
         base.Dispose(disposing);
         if (disposing)
-            _keepAlive.Dispose();
+            TestDatabase.Drop(_database);
     }
 }
 

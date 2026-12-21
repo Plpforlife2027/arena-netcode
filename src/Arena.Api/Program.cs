@@ -27,13 +27,14 @@ builder.Services.AddSingleton<TokenService>();
 builder.Services.AddSingleton<LoginThrottle>();
 builder.Services.AddOptions<MatchmakingOptions>().BindConfiguration(MatchmakingOptions.Section);
 builder.Services.AddSingleton<Matchmaker>();
-builder.Services.AddSingleton<RatingLock>();
 builder.Services.AddHostedService<MatchmakerLoop>();
 
 // Read the connection string when the database is first used, not now, so
-// tests (and later Docker) can supply their own.
+// tests and Docker can supply their own (ConnectionStrings__Arena). The
+// password isn't in appsettings.json: it comes from that variable, or from
+// PostgreSQL's own password file (pgpass.conf) on a developer's PC.
 builder.Services.AddDbContext<ArenaDb>((services, options) =>
-    options.UseSqlite(services.GetRequiredService<IConfiguration>().GetConnectionString("Arena") ?? "Data Source=arena.db"));
+    options.UseNpgsql(services.GetRequiredService<IConfiguration>().GetConnectionString("Arena")));
 
 builder.Services.AddAuthentication(TokenAuthenticationHandler.SchemeName)
     .AddScheme<AuthenticationSchemeOptions, TokenAuthenticationHandler>(TokenAuthenticationHandler.SchemeName, null);
@@ -69,10 +70,10 @@ var app = builder.Build();
 // Fail now, not at the first log-in, if the signing key is missing or bad.
 app.Services.GetRequiredService<TokenService>();
 
-// Make the tables if the database is new. (With PostgreSQL in step 4 this
-// becomes EF Core migrations, which can also change existing tables.)
+// Bring the database up to date: runs the migrations (Data/Migrations) it
+// hasn't had yet, and makes the database if there is none. Data is kept.
 using (var scope = app.Services.CreateScope())
-    scope.ServiceProvider.GetRequiredService<ArenaDb>().Database.EnsureCreated();
+    scope.ServiceProvider.GetRequiredService<ArenaDb>().Database.Migrate();
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();

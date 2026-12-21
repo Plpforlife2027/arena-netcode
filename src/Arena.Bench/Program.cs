@@ -7,7 +7,7 @@ using Microsoft.EntityFrameworkCore;
 
 // Measures the web service (src/Arena.Api) while it runs for real.
 //
-//   seed --db bench.db [--players 10000] [--matches 50000]
+//   seed --db "Host=localhost;Username=arena;Database=arena_bench" [--players 10000] [--matches 50000]
 //       Fills a new database with players and rated matches, written
 //       directly (no web requests). Then start the web service on it.
 //   read --api URL --path /leaderboard [--seconds 10] [--concurrency 8]
@@ -52,16 +52,17 @@ static async Task<int> Seed(Options o)
     string db = o.Text("db");
     int players = o.Number("players", 10_000);
     int matches = o.Number("matches", 50_000);
-    if (File.Exists(db))
-        throw new BenchException($"{db} already exists; pick a new file.");
 
     var clock = Stopwatch.StartNew();
     var random = new Random(1);
-    var options = new DbContextOptionsBuilder<ArenaDb>().UseSqlite($"Data Source={db}").Options;
+    var options = new DbContextOptionsBuilder<ArenaDb>().UseNpgsql(db).Options;
 
     await using (var context = new ArenaDb(options))
     {
-        await context.Database.EnsureCreatedAsync();
+        // Never fill a database that is already there: it could be the real one.
+        if (await context.Database.CanConnectAsync())
+            throw new BenchException("That database already exists; pick a new name.");
+        await context.Database.MigrateAsync();
         var created = DateTime.UtcNow.AddDays(-30);
         // Nobody can log in as these: the hash isn't a real one.
         context.Accounts.AddRange(Enumerable.Range(1, players).Select(i => new Account
@@ -118,11 +119,19 @@ static async Task<int> Seed(Options o)
 
     await using (var context = new ArenaDb(options))
     {
-        for (int id = 1; id <= players; id++)
-            await context.Accounts.Where(a => a.Id == id).ExecuteUpdateAsync(s => s.SetProperty(a => a.Rating, rating[id]));
+        await using (var transaction = await context.Database.BeginTransactionAsync())
+        {
+            for (int id = 1; id <= players; id++)
+                await context.Accounts.Where(a => a.Id == id).ExecuteUpdateAsync(s => s.SetProperty(a => a.Rating, rating[id]));
+            await transaction.CommitAsync();
+        }
+
+        // What PostgreSQL does by itself within minutes in normal use: count
+        // what is in the tables, so it picks good plans.
+        await context.Database.ExecuteSqlRawAsync("VACUUM ANALYZE");
     }
 
-    Console.WriteLine($"Seeded {players} players and {matches} matches into {db} in {clock.Elapsed.TotalSeconds:F0} s.");
+    Console.WriteLine($"Seeded {players} players and {matches} matches in {clock.Elapsed.TotalSeconds:F0} s.");
     return 0;
 }
 

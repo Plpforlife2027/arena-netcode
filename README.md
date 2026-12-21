@@ -11,8 +11,9 @@ send input, and code that hides network lag.
 > compensation). Players log in through a web service, a matchmaker groups
 > players of similar skill and sends them to a free game server, and every
 > timed match updates Elo ratings, shown on a React stats site. Measured
-> with 10,000 players and 50,000 matches ([Measurements](#measurements-step-3)).
-> Next: step 4, Docker, PostgreSQL, deployment and a load test.
+> with 10,000 players and 50,000 matches ([Measurements](#measurements)).
+> Step 4 is under way: the data is now in PostgreSQL. Next: Docker images
+> built and tested on GitHub, a load test, and putting it online.
 
 ![Two players in the arena; your own player has a white ring](docs/two-clients.png)
 
@@ -28,7 +29,7 @@ flowchart LR
         gs["Arena.Server<br/>30 ticks/s, decides everything"]
     end
     api["Web service (Arena.Api)<br/>accounts · matchmaker · ratings"]
-    db[("SQLite<br/>(PostgreSQL in step 4)")]
+    db[("PostgreSQL")]
 
     unity -->|"log in, find match (HTTP)"| api
     unity <-->|"keys held, world updates (UDP, 30/s)"| gs
@@ -230,8 +231,11 @@ Two things the measurements showed:
 
 Step 3 adds a web service next to the game server, in
 [`src/Arena.Api`](src/Arena.Api): ASP.NET Core with minimal APIs, and
-Entity Framework Core over SQLite (one file, nothing to install; it moves to
-PostgreSQL with Docker in step 4).
+Entity Framework Core over PostgreSQL. The tables are described by
+[migrations](src/Arena.Api/Data/Migrations): numbered steps, kept in Git, that
+the web service runs at start if the database hasn't had them yet. So the
+tables can change without losing data. A test fails if the code's tables
+change without a migration.
 
 | Request | What it does |
 |---|---|
@@ -408,11 +412,13 @@ Every logged-in player has an Elo rating, starting at 1000
 **Stored once, safely.** Ratings change in the same database save as the
 match itself, so both are stored or neither is. A retried report is
 recognised by its id and never rated twice. Two matches stored at the same
-moment could both read a player's old rating and lose one change, so
-matches are stored one at a time. A test sends 10 matches at once and gets
-the same ratings as 10 in a row; with the lock removed, it fails. (One lock
-works for one web service. With several, step 4 would lock the player rows
-in PostgreSQL instead.)
+moment could both read a player's old rating and lose one change, so a match
+first **locks its players' rows** (`SELECT ... FOR UPDATE`). Another match with
+one of the same players waits for it; all other matches carry on. Rows are
+always locked in id order, so two matches can't each hold a row the other
+needs (a deadlock). Tests send overlapping matches all at once and check that
+no change is lost; with the lock removed, they fail. Because the lock is in the
+database, it also works with several copies of the web service running.
 
 ![The lobby with your rating and the top players](docs/lobby-ratings.png)
 
@@ -453,50 +459,52 @@ or changes anything.
   page with data, no data and errors; moving between pages; refreshing on a
   timer; and the router and formatting on their own.
 
-## Measurements (step 3)
+## Measurements
 
 Measured with [`Arena.Bench`](src/Arena.Bench/Program.cs) against the web
 service in Release mode, on one Windows laptop, with the tool on the same
 machine. The database holds **10,000 players and 50,000 rated matches**,
-made by the tool's `seed` command in 19 s: better players tend to place
+made by the tool's `seed` command in 17 s: better players tend to place
 higher, so ratings spread out as in real play.
 
-| What | Speed | Time per request (median / p99) |
-|---|---|---|
-| A player's page (`/accounts/{name}`) | 14,200/s | 0.5 / 1.2 ms |
-| A player's match history | 14,900/s | 0.5 / 1.1 ms |
-| One match (`/matches/{id}`) | 17,400/s | 0.4 / 1.0 ms |
-| Recent matches, 20 of them (`/matches`) | 4,800/s | 1.7 / 2.6 ms |
-| Leaderboard, top 20 | 640/s | 12.3 / 13.9 ms |
-| Game servers (`/servers`, in memory) | 116,000/s | 0.1 / 0.2 ms |
-| Store and rate a 4-player match, 1 sender | 510/s | 1.5 / 13.1 ms |
-| Same, 8 senders | 660/s | 9.6 / 30.1 ms |
-| Same, 32 senders | 660/s | 49.2 / 65.7 ms |
+| What | PostgreSQL (now) | Median / p99 | SQLite (step 3) |
+|---|---|---|---|
+| A player's page (`/accounts/{name}`) | 4,300/s | 1.7 / 2.8 ms | 14,200/s |
+| A player's match history | 8,400/s | 0.9 / 1.6 ms | 14,900/s |
+| One match (`/matches/{id}`) | 10,000/s | 0.8 / 1.3 ms | 17,400/s |
+| Recent matches, 20 of them (`/matches`) | 3,500/s | 2.2 / 3.2 ms | 4,800/s |
+| Leaderboard, top 20 | **6,000/s** | 1.3 / 2.0 ms | 640/s |
+| Store and rate a 4-player match, 1 sender | 400/s | 2.3 / 3.5 ms | 510/s |
+| Same, 8 senders | **2,900/s** | 2.6 / 3.8 ms | 660/s |
+| Same, 32 senders | **4,500/s** | 6.4 / 19.1 ms | 660/s |
 
-Reads used 8 requests at a time for 8 seconds.
+Reads used 8 requests at a time. Each PostgreSQL row ran for 6 seconds, each
+SQLite row for 8.
 
 **What the numbers say:**
 
-- **A slow page found and fixed.** Before this, recent matches took
-  **4.7 seconds** and one match took 145 ms. EF Core turned "a match with
+- **Storing matches is about 7 times faster under load.** With SQLite, one
+  lock stored matches one at a time, so more senders only made the queue
+  longer. Locking just the players lets unrelated matches be stored side by
+  side. After 49,000 matches sent this way, the 10,000 ratings still added up
+  to exactly 10,000,000.
+- **The worst case is still slow, as it must be.** With 32 senders and only 8
+  players, nearly every match shares a player with another and has to wait:
+  490 a second, and a p99 of 272 ms. A real player is in one match at a time.
+- **Simple reads got slower.** SQLite runs inside the web service, while every
+  PostgreSQL query is a trip to another program. A player's page makes four
+  such trips, so it lost the most. All of them still take under 4 ms, and in
+  return several web services can share the database.
+- **The leaderboard is 9 times faster.** Besides the new database, it got an
+  index in exactly the order it shows (rating, then who signed up first), so
+  the top 20 don't need sorting.
+- **A slow page found and fixed, in step 3.** Recent matches once took
+  **4.7 seconds** and one match 145 ms. EF Core turned "a match with
   its players and their accounts" (`Include`) into a join on a subquery.
   SQLite couldn't narrow that subquery to the one match, so it joined all
   200,000 player lines with their accounts, then kept 4. It also read
   every player's password hash, which no page shows. Two plain queries that
-  read only what's shown brought them to 1.7 ms and 0.4 ms. Storing a match
-  used the same loader, so it got faster too.
-- **Storing matches is capped by design.** Ratings must be read and written
-  back one match at a time, or two matches at once could lose a change
-  (see [Ratings](#ratings-and-leaderboard)). So past one sender, more
-  senders only make the queue longer, and the speed stays at about 660 a
-  second. A match lasts minutes, so that is still more than one web service
-  will see. In step 4, PostgreSQL can lock only the players involved
-  instead.
-- **The leaderboard is the slowest read, and that's fine.** It sums kills
-  and deaths for the top players on every request, using the indexes, in
-  3 ms of database time. The site refreshes it every 15 seconds, so 640 a
-  second covers about 9,600 people watching at once. If that ever isn't
-  enough, the fix is to keep the totals on each account.
+  read only what's shown fixed it, and a test keeps it that way.
 
 **Matchmaking**: from "Find match" to "matched", 4 players searching at
 once, 20 rounds with a real game server:
@@ -556,13 +564,29 @@ doesn't join within 5 seconds. It listens only on this PC unless started with
 | `src/Arena.Server` | Console app that runs the game. `GameServer` holds the logic; `LiteNetTransport` is the only part that touches the network |
 | `src/Arena.LagProxy` | Tool that adds ping, jitter and packet loss between clients and the server |
 | `src/Arena.Bench` | Measuring tool for the web service: fills a test database, then times pages, match reports and matchmaking |
-| `src/Arena.Api` | Web service (ASP.NET Core, EF Core, SQLite): accounts, match results, matchmaking, ratings and the leaderboard |
+| `src/Arena.Api` | Web service (ASP.NET Core, EF Core, PostgreSQL): accounts, match results, matchmaking, ratings and the leaderboard |
 | `site` | Stats website (React, TypeScript, Vite): leaderboard, players, matches and live game servers. 25 tests (Vitest, React Testing Library) |
-| `tests/Arena.Tests` | 365 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy, and the web service running in memory with its own database. Real-network tests run one at a time so their timings stay accurate |
+| `tests/Arena.Tests` | 369 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy, and the web service running in memory, where every test gets its own real PostgreSQL database. Real-network tests run one at a time so their timings stay accurate |
 
 ## Run it
 
-Needs the [.NET 10 SDK](https://dotnet.microsoft.com/download).
+Needs the [.NET 10 SDK](https://dotnet.microsoft.com/download), and
+[PostgreSQL](https://www.postgresql.org/download/) (18 used here) for the web
+service and its tests. Playing as a guest needs no database.
+
+**Database.** Once, make a login called `arena` that may create databases, and
+choose its password:
+
+```powershell
+& "C:\Program Files\PostgreSQL\18\bin\createuser.exe" -h localhost -U postgres --createdb --pwprompt arena
+```
+
+Then add a line to PostgreSQL's password file,
+`%APPDATA%\postgresql\pgpass.conf` (on Linux and Mac, `~/.pgpass`), so the
+password never goes in the code: `localhost:5432:*:arena:<the password>`. The
+web service makes its database and tables at first start. To use another
+server, set `ConnectionStrings__Arena` for the web service and `ARENA_TEST_DB`
+for the tests, for example `Host=db;Database=arena;Username=arena;Password=...`.
 
 ```powershell
 dotnet test
@@ -595,10 +619,13 @@ $env:ARENA_SERVER_KEY = "<the second key>"   # in both terminals
 dotnet run --project src/Arena.Server -- --api http://localhost:5080
 ```
 
-`--match-seconds 30` makes matches shorter for trying things out. The
-database file (`src/Arena.Api/arena.db`) is made on first start. If an older
-copy is missing tables added since, delete it. (EF Core migrations, which
-update a database in place, come with PostgreSQL in step 4.)
+`--match-seconds 30` makes matches shorter for trying things out. After
+changing the tables in `ArenaDb.cs`, add a migration:
+
+```powershell
+dotnet tool restore        # once, for the dotnet ef command
+dotnet ef migrations add WhatChanged --project src/Arena.Api --output-dir Data/Migrations
+```
 
 **Matchmaking.** With both keys set, start one or more game servers with
 `--matchmaking`, each on its own port:
@@ -627,8 +654,8 @@ Release mode, then measure (keys as in [the matchmaking steps](#run-it),
 set in every terminal):
 
 ```powershell
-dotnet run -c Release --project src/Arena.Bench -- seed --db bench.db --players 10000 --matches 50000
-$env:ConnectionStrings__Arena = "Data Source=$PWD\bench.db"
+dotnet run -c Release --project src/Arena.Bench -- seed --db "Host=localhost;Username=arena;Database=arena_bench" --players 10000 --matches 50000
+$env:ConnectionStrings__Arena = "Host=localhost;Username=arena;Database=arena_bench"
 dotnet run -c Release --project src/Arena.Api
 ```
 
@@ -678,3 +705,7 @@ testing without a keyboard. Each copy logs a smoothness report every second.
   - [x] Part 6: React stats website
   - [x] Part 7: architecture diagram and measurements
 - [ ] Step 4: deploy and load test
+  - [x] PostgreSQL with migrations and row locks
+  - [ ] Docker images, built and tested by GitHub Actions
+  - [ ] Load test with bot players
+  - [ ] Online

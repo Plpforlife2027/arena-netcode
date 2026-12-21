@@ -54,8 +54,9 @@ public sealed class MatchPlayer
 }
 
 /// <summary>
-/// The database, through Entity Framework Core. SQLite for now (one file, no
-/// install); switching to PostgreSQL later is a change of provider in Program.cs.
+/// The database: PostgreSQL, through Entity Framework Core. After changing
+/// anything here, add a migration: dotnet ef migrations add WhatChanged
+/// --project src/Arena.Api --output-dir Data/Migrations
 /// </summary>
 public sealed class ArenaDb(DbContextOptions<ArenaDb> options) : DbContext(options)
 {
@@ -71,24 +72,16 @@ public sealed class ArenaDb(DbContextOptions<ArenaDb> options) : DbContext(optio
             account.Property(a => a.NormalizedUsername).HasMaxLength(AccountRules.UsernameMaxLength);
             account.Property(a => a.PasswordHash).HasMaxLength(200);
 
-            // SQLite stores times without a time zone; say they are UTC when read back.
-            account.Property(a => a.CreatedAtUtc)
-                .HasConversion(v => v, v => DateTime.SpecifyKind(v, DateTimeKind.Utc));
-
             // The database itself refuses a second account with the same name,
             // even if two sign-ups race each other.
             account.HasIndex(a => a.NormalizedUsername).IsUnique();
 
-            account.HasIndex(a => a.Rating); // The leaderboard.
+            // The leaderboard's exact order, so its top rows are read straight from the index.
+            account.HasIndex(a => new { a.Rating, a.Id }).IsDescending(true, false);
         });
-
-        var utc = new Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DateTime, DateTime>(
-            v => v, v => DateTime.SpecifyKind(v, DateTimeKind.Utc));
 
         model.Entity<Match>(match =>
         {
-            match.Property(m => m.StartedAtUtc).HasConversion(utc);
-            match.Property(m => m.EndedAtUtc).HasConversion(utc);
             match.HasIndex(m => m.EndedAtUtc); // Newest matches first.
             match.HasMany(m => m.Players).WithOne().HasForeignKey(p => p.MatchId);
         });

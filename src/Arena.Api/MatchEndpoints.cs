@@ -14,12 +14,6 @@ public sealed record MatchPlayerView(int AccountId, string Username, int Kills, 
 public sealed record MatchView(Guid Id, DateTime StartedAtUtc, DateTime EndedAtUtc, int GuestCount, List<MatchPlayerView> Players);
 public sealed record PlayerMatchView(Guid MatchId, DateTime EndedAtUtc, int Kills, int Deaths, bool LeftEarly, int RatingAfter, int RatingChange);
 
-/// <summary>Only one match is stored at a time, so rating updates never overwrite each other.</summary>
-public sealed class RatingLock
-{
-    public SemaphoreSlim Gate { get; } = new(1, 1);
-}
-
 /// <summary>Match results: game servers report them; anyone can read them.</summary>
 public static class MatchEndpoints
 {
@@ -66,7 +60,7 @@ public static class MatchEndpoints
     /// new; 200 when this match was already stored (the game server retried),
     /// so retrying is always safe and never rates a match twice.
     /// </summary>
-    private static async Task<IResult> Report(MatchReport report, ArenaDb db, RatingLock ratingLock)
+    private static async Task<IResult> Report(MatchReport report, ArenaDb db)
     {
         var players = report.Players ?? [];
         string? problem =
@@ -83,17 +77,21 @@ public static class MatchEndpoints
 
         // Ratings are read, changed and written back. Two matches stored at the
         // same moment could both read a player's old rating, and one change
-        // would be lost, so matches are stored one at a time. (Fine for one
-        // web service; with several, step 4 would lock the rows in PostgreSQL.)
-        await ratingLock.Gate.WaitAsync();
-        try
+        // would be lost. So this match first locks its players' rows (FOR
+        // UPDATE): a match sharing a player waits until this one is saved,
+        // and matches with other players don't wait at all. Always locking in
+        // id order means two matches can never each hold a row the other needs.
+        var ids = players.Select(p => p.AccountId).ToArray();
+        await using (var transaction = await db.Database.BeginTransactionAsync())
         {
+            var accounts = await db.Accounts
+                .FromSql($"""SELECT * FROM "Accounts" WHERE "Id" = ANY({ids}) ORDER BY "Id" FOR UPDATE""")
+                .ToDictionaryAsync(a => a.Id);
+
+            // Checked after locking: another copy of this report may just have finished.
             if (await db.Matches.AnyAsync(m => m.Id == report.Id))
                 return Results.Ok(await LoadView(db, report.Id));
-
-            var ids = players.Select(p => p.AccountId).ToList();
-            var accounts = await db.Accounts.Where(a => ids.Contains(a.Id)).ToDictionaryAsync(a => a.Id);
-            if (accounts.Count != ids.Count)
+            if (accounts.Count != ids.Length)
                 return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "The report names an account that doesn't exist.");
 
             var after = Elo.Rate(players.Select(p => new Elo.Player(p.AccountId, accounts[p.AccountId].Rating, p.Kills, p.Deaths, p.LeftEarly)).ToList());
@@ -117,12 +115,18 @@ public static class MatchEndpoints
             foreach (var (id, rating) in after)
                 accounts[id].Rating = rating;
 
-            // One save: the match and the new ratings are stored together or not at all.
-            await db.SaveChangesAsync();
-        }
-        finally
-        {
-            ratingLock.Gate.Release();
+            // The match and the new ratings are stored together or not at all.
+            try
+            {
+                await db.SaveChangesAsync();
+                await transaction.CommitAsync();
+            }
+            catch (DbUpdateException e) when (e.IsDuplicate())
+            {
+                // A copy with no players in common to wait for (all guests) got there first.
+                await transaction.RollbackAsync();
+                return Results.Ok(await LoadView(db, report.Id));
+            }
         }
 
         return Results.Created($"/matches/{report.Id}", await LoadView(db, report.Id));
@@ -162,8 +166,7 @@ public static class MatchEndpoints
             .Select(x => new { x.p.MatchId, x.EndedAtUtc, x.p.Kills, x.p.Deaths, x.p.LeftEarly, x.p.RatingBefore, x.p.RatingAfter })
             .ToListAsync();
 
-        // Make sure the time is marked as UTC, as everywhere else.
-        return Results.Ok(matches.Select(m => new PlayerMatchView(m.MatchId, DateTime.SpecifyKind(m.EndedAtUtc, DateTimeKind.Utc),
+        return Results.Ok(matches.Select(m => new PlayerMatchView(m.MatchId, m.EndedAtUtc,
             m.Kills, m.Deaths, m.LeftEarly, Shown(m.RatingAfter), Change(m.RatingBefore, m.RatingAfter))));
     }
 
@@ -176,7 +179,7 @@ public static class MatchEndpoints
     /// <summary>
     /// Matches with their players, in the order of <paramref name="ids"/>.
     /// Two plain queries that read only what is shown. (Asking EF Core to
-    /// Include players and accounts made SQLite join every player line of
+    /// Include players and accounts made SQLite, used then, join every line of
     /// every match before picking these: 145 ms a match with 50,000 stored.)
     /// </summary>
     private static async Task<MatchView> LoadView(ArenaDb db, Guid id) => (await LoadViews(db, [id])).Single();

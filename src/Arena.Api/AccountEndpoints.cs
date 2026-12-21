@@ -54,7 +54,7 @@ public static class AccountEndpoints
         {
             await db.SaveChangesAsync();
         }
-        catch (DbUpdateException)
+        catch (DbUpdateException e) when (e.IsDuplicate())
         {
             // Someone took the name between our check and the save; the unique index caught it.
             return UsernameTaken();
