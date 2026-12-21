@@ -39,6 +39,14 @@ builder.Services.AddAuthentication(TokenAuthenticationHandler.SchemeName)
     .AddScheme<AuthenticationSchemeOptions, TokenAuthenticationHandler>(TokenAuthenticationHandler.SchemeName, null);
 builder.Services.AddAuthorization();
 
+// The stats site (site/, a React app) runs on another address, so browsers
+// only let it read answers from here if this service says so (CORS). It may
+// only read: GET requests, no cookies or log-in headers. The addresses come
+// from Cors:AllowedOrigins; by default the React dev server on this PC.
+string[] siteOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? ["http://localhost:5173"];
+builder.Services.AddCors(cors => cors.AddPolicy("StatsSite", policy =>
+    policy.WithOrigins(siteOrigins).WithMethods("GET").WithHeaders("Accept")));
+
 // Errors come back as standard JSON "problem details".
 builder.Services.AddProblemDetails();
 
@@ -68,6 +76,7 @@ using (var scope = app.Services.CreateScope())
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();
+app.UseCors("StatsSite");
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseRateLimiter();

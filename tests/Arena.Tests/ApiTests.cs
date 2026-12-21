@@ -37,7 +37,8 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
 
     /// <param name="databaseName">Factories given the same name share a database.</param>
     public ApiFactory(string? databaseName = null, int iterations = 1000, int requestsPerMinute = 1000,
-        string? tokenKey = TestKey, string environment = "Testing", string? serverKey = TestServerKey)
+        string? tokenKey = TestKey, string environment = "Testing", string? serverKey = TestServerKey,
+        Dictionary<string, string?>? extraSettings = null)
     {
         // An in-memory database lives while at least one connection to it is open.
         string connectionString = $"Data Source=file:{databaseName ?? Guid.NewGuid().ToString()}?mode=memory&cache=shared";
@@ -53,6 +54,8 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
             ["Auth:RequestsPerMinutePerAddress"] = requestsPerMinute.ToString(),
             ["Auth:ServerKey"] = serverKey,
         };
+        foreach (var (key, value) in extraSettings ?? [])
+            _settings[key] = value;
     }
 
     public string Environment { get; }

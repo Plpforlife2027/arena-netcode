@@ -11,7 +11,8 @@ send input, and code that hides network lag.
 > compensation). Step 3 is under way: players log in through a web service,
 > play timed matches, and every result is stored. A matchmaker groups players
 > who search at the same time and sends them to a free game server, and Elo
-> ratings rank everyone on a leaderboard. Next: a React stats site.
+> ratings rank everyone on a leaderboard, shown on a React stats site.
+> Next: wrapping up step 3.
 
 ![Two players in the arena; your own player has a white ring](docs/two-clients.png)
 
@@ -383,6 +384,38 @@ in PostgreSQL instead.)
 account's 1000 says nothing yet); the game's lobby shows your rating and the
 top 5; and the matchmaker groups players by rating.
 
+## Stats site
+
+A small React site ([`site/`](site)) shows the leaderboard, each player's
+rating and history, every match with its rating changes, and which game
+servers are up and playing. It reads from the web service and never logs in
+or changes anything.
+
+![The leaderboard and live game servers](docs/site-leaderboard.png)
+
+| A player | A match |
+|---|---|
+| ![A player's page](docs/site-player.png) | ![A match's page](docs/site-match.png) |
+
+- **No extra libraries:** besides React, all the code is the site's own. A
+  small router reads the page from the `#` part of the address, so the built
+  site is plain files any host can serve, and the back button just works.
+- **One loading hook** ([`useApi`](site/src/useApi.ts)) handles loading,
+  errors, refreshing and cancelling. Each answer is stored with the page it
+  belongs to, so a slow answer for the last page can never appear on the
+  new one. The leaderboard refreshes every 15 seconds and the server list
+  every 5.
+- **Clear failures:** a missing player says so, and if the web service is
+  down, every page says where it tried to reach it.
+- **Allowed to read, nothing more:** a browser lets a site read another
+  address's answers only if that address agrees (CORS). The web service
+  agrees for the site's address only (`Cors:AllowedOrigins`), and only for
+  reading. Tests check that other sites are refused, and that even this one
+  can't send a POST.
+- **Tests:** 25, with a pretend web service in place of the network: every
+  page with data, no data and errors; moving between pages; refreshing on a
+  timer; and the router and formatting on their own.
+
 ## Network protocol
 
 UDP via [LiteNetLib](https://github.com/RevenantX/LiteNetLib). Messages are
@@ -420,8 +453,9 @@ doesn't join within 5 seconds. It listens only on this PC unless started with
 | `client/ArenaClient` | Unity 6.3 project. Only reads keys and the mouse, and draws players, health bars and shot lines where the server says |
 | `src/Arena.Server` | Console app that runs the game. `GameServer` holds the logic; `LiteNetTransport` is the only part that touches the network |
 | `src/Arena.LagProxy` | Tool that adds ping, jitter and packet loss between clients and the server |
-| `src/Arena.Api` | Web service for accounts (ASP.NET Core, EF Core, SQLite). Later also matchmaking and the leaderboard |
-| `tests/Arena.Tests` | 358 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy, and the web service running in memory with its own database. Real-network tests run one at a time so their timings stay accurate |
+| `src/Arena.Api` | Web service (ASP.NET Core, EF Core, SQLite): accounts, match results, matchmaking, ratings and the leaderboard |
+| `site` | Stats website (React, TypeScript, Vite): leaderboard, players, matches and live game servers. 25 tests (Vitest, React Testing Library) |
+| `tests/Arena.Tests` | 364 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy, and the web service running in memory with its own database. Real-network tests run one at a time so their timings stay accurate |
 
 ## Run it
 
@@ -476,6 +510,15 @@ windows and press **Find match**. A matchmaking server turns away anyone the
 matchmaker didn't send, guests included. For servers on other machines, add
 `--public` and `--address <IP or host name players can reach>`.
 
+**Stats site.** Needs [Node.js](https://nodejs.org) (LTS). With the web
+service running:
+
+```powershell
+cd site
+npm install
+npm run dev        # then open http://localhost:5173
+```
+
 **Play it.** `dotnet build` also copies the client libraries into the Unity
 project, so build once before opening it.
 
@@ -509,5 +552,5 @@ testing without a keyboard. Each copy logs a smoothness report every second.
   - [x] Part 3: timed matches, results reported to the web service
   - [x] Part 4: matchmaking queue
   - [x] Part 5: skill ratings and leaderboard
-  - [ ] Part 6: React stats website
+  - [x] Part 6: React stats website
 - [ ] Step 4: deploy and load test

@@ -1,0 +1,71 @@
+/* Dark, like the game. */
+:root {
+  color-scheme: dark;
+  --bg: #121219;
+  --panel: #1b1b25;
+  --line: #2c2c3a;
+  --text: #e8e8ef;
+  --muted: #9a9aae;
+  --accent: #6db3ff;
+  --up: #5fd38d;
+  --down: #ff7a7a;
+  font-family: system-ui, 'Segoe UI', Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+
+body { margin: 0; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 2rem;
+  padding: 0.9rem 1.5rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.brand { font-weight: 700; font-size: 1.15rem; color: var(--text); }
+nav { display: flex; gap: 1.2rem; }
+nav a { color: var(--muted); }
+nav a[aria-current='page'] { color: var(--text); font-weight: 600; }
+
+main { max-width: 880px; margin: 0 auto; padding: 1.5rem; }
+section { margin-bottom: 2.2rem; }
+h1 { font-size: 1.6rem; margin: 0 0 1rem; }
+h2 { font-size: 1.15rem; margin: 0 0 0.8rem; color: var(--muted); }
+
+table { width: 100%; border-collapse: collapse; background: var(--panel); border-radius: 8px; overflow: hidden; }
+th, td { padding: 0.55rem 0.8rem; text-align: left; border-bottom: 1px solid var(--line); }
+th { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 600; }
+tr:last-child td { border-bottom: none; }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.rating { font-weight: 700; }
+
+.change.up { color: var(--up); }
+.change.down { color: var(--down); }
+.change.same { color: var(--muted); }
+.tag { margin-left: 0.5rem; font-size: 0.75rem; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 0.35rem; }
+.muted { color: var(--muted); }
+.status { color: var(--muted); padding: 1rem 0; }
+
+.cards { display: flex; gap: 0.8rem; flex-wrap: wrap; margin-bottom: 0.6rem; }
+.card { background: var(--panel); border-radius: 8px; padding: 0.8rem 1.1rem; min-width: 90px; }
+.card-value { font-size: 1.5rem; font-weight: 700; }
+.card-label { color: var(--muted); font-size: 0.85rem; }
+
+.servers { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.5rem; }
+.servers li { display: flex; gap: 1.2rem; align-items: center; background: var(--panel); border-radius: 8px; padding: 0.6rem 0.9rem; }
+.phase { margin-left: auto; font-size: 0.85rem; color: var(--muted); }
+.phase.playing { color: var(--up); }
+
+/* Narrow screens (phones): tighter spacing, and wide tables scroll sideways
+   inside their section instead of running off the page. */
+section { overflow-x: auto; }
+@media (max-width: 600px) {
+  header { gap: 1rem; padding: 0.8rem 1rem; }
+  main { padding: 1rem; }
+  th, td { padding: 0.5rem 0.45rem; }
+  th { font-size: 0.7rem; }
+}

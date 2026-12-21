@@ -449,3 +449,48 @@ public class MatchmakingJoinTests
         Assert.Equal(MatchPhase.Playing, _server.Status.Phase);
     }
 }
+
+/// <summary>What a game server logs when its check-ins fail.</summary>
+public class MatchmakingHeartbeatLogTests
+{
+    /// <summary>Plays back a list of outcomes: an exception (can't connect) or a status code.</summary>
+    private sealed class ScriptedHandler(params object[] outcomes) : HttpMessageHandler
+    {
+        private int _next;
+        public int Calls => _next;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            object outcome = outcomes[Math.Min(_next++, outcomes.Length - 1)];
+            return outcome is Exception e
+                ? Task.FromException<HttpResponseMessage>(e)
+                : Task.FromResult(new HttpResponseMessage((HttpStatusCode)outcome) { Content = JsonContent.Create(new { reservedAccountIds = Array.Empty<int>() }) });
+        }
+    }
+
+    [Fact]
+    public async Task EachDifferentProblem_IsLoggedOnce()
+    {
+        var handler = new ScriptedHandler(
+            new HttpRequestException("down"), new HttpRequestException("down"), // The web service restarts...
+            HttpStatusCode.Unauthorized, HttpStatusCode.Unauthorized,           // ...with a different server key...
+            HttpStatusCode.OK);                                                 // ...then the right one.
+        var log = new List<string>();
+        var server = new GameServer(new World(), new FakeTransport());
+
+        await using (var heartbeat = new MatchmakingHeartbeat(new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") }, "key",
+            new MatchmakingHeartbeat.Identity("Arena-1", "127.0.0.1", 9050, 4), server, line => { lock (log) log.Add(line); }, TimeSpan.FromMilliseconds(10)))
+        {
+            for (int i = 0; i < 500 && heartbeat.Beats == 0; i++)
+                await Task.Delay(10);
+        }
+
+        string[] lines;
+        lock (log) lines = log.ToArray();
+        Assert.Equal(
+            ["can't reach the matchmaker (HttpRequestException); still trying",
+             "the matchmaker refused this server's check-in (401)",
+             "matchmaker reachable again"],
+            lines);
+    }
+}

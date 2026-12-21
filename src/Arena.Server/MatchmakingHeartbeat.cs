@@ -32,7 +32,7 @@ public sealed class MatchmakingHeartbeat : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _loop;
     private int _beats;
-    private bool _reachable = true;
+    private string? _lastProblem;
 
     /// <param name="http">With its BaseAddress set to the web service.</param>
     public MatchmakingHeartbeat(HttpClient http, string serverKey, Identity identity, GameServer server, Action<string>? log = null, TimeSpan? interval = null)
@@ -86,9 +86,9 @@ public sealed class MatchmakingHeartbeat : IAsyncDisposable
             _server.OfferReservations(reserved);
             Interlocked.Increment(ref _beats);
 
-            if (!_reachable)
+            if (_lastProblem != null)
                 _log("matchmaker reachable again");
-            _reachable = true;
+            _lastProblem = null;
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
@@ -97,12 +97,15 @@ public sealed class MatchmakingHeartbeat : IAsyncDisposable
         }
     }
 
-    /// <summary>Logs once per outage, not every two seconds.</summary>
+    /// <summary>
+    /// Logs each problem once, not every two seconds, but logs again if the
+    /// problem changes (say the web service comes back but refuses the key).
+    /// </summary>
     private void Unreachable(string message)
     {
-        if (_reachable)
+        if (message != _lastProblem)
             _log(message);
-        _reachable = false;
+        _lastProblem = message;
     }
 
     public async ValueTask DisposeAsync()
