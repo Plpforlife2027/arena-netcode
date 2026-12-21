@@ -142,17 +142,23 @@ public sealed class BadNetworkTests : IDisposable
         float startX = watcher.SmoothedPlayers[moverId].X;
         RunUntil(() => watcher.SmoothedPlayers[moverId].X > startX + 0.5f, "mover visibly moving");
 
+        // Three seconds, back and forth. A set time, not a number of frames:
+        // when an input is lost the server pauses the mover for one tick, and
+        // those 33 ms can be 2 frames or 15, depending on the machine.
         long starvedBefore = watcher.Interpolation.StarvedFrames;
         float lastX = watcher.SmoothedPlayers[moverId].X;
         int frames = 0, still = 0;
-        RunUntil(() =>
+        var end = _clock.Elapsed + TimeSpan.FromSeconds(3);
+        while (_clock.Elapsed < end)
         {
+            Frame();
             float x = watcher.SmoothedPlayers.TryGetValue(moverId, out var p) ? p.X : lastX;
+            if (x > 6f) _held[mover] = InputFlags.Left;
+            else if (x < -6f) _held[mover] = InputFlags.Right;
             frames++;
             if (x == lastX) still++;
             lastX = x;
-            return frames >= 200 || x > 9f;
-        }, "200 frames of movement");
+        }
 
         long starved = watcher.Interpolation.StarvedFrames - starvedBefore;
         _output.WriteLine($"{still} of {frames} frames still, {starved} starved");

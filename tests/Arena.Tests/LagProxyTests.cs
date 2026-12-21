@@ -93,9 +93,17 @@ public sealed class LagProxyTests : IDisposable
         var client = NewClient(proxy);
         client.Client.ReceiveTimeout = 300;
 
+        // Spread out, as a game's packets are. All at once, they overflow the
+        // sockets' buffers (small on Linux), and the system drops them too.
         const int sent = 2000;
-        for (int i = 0; i < sent; i++)
-            client.Send([(byte)i], 1);
+        var sending = Task.Run(() =>
+        {
+            for (int i = 0; i < sent; i++)
+            {
+                client.Send([(byte)i], 1);
+                if (i % 20 == 19) Thread.Sleep(1);
+            }
+        });
 
         int received = 0;
         try
@@ -104,6 +112,7 @@ public sealed class LagProxyTests : IDisposable
             while (true) { client.Receive(ref from); received++; }
         }
         catch (SocketException) { } // Timed out: nothing more coming.
+        Assert.True(sending.IsCompletedSuccessfully, "stopped listening before everything was sent");
 
         // Survives both directions: 0.8 x 0.8 = 64%.
         double share = (double)received / sent;
