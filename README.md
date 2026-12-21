@@ -4,17 +4,54 @@ A small online multiplayer arena game, built to learn and show how real-time
 game networking works: a server that decides what happens, clients that only
 send input, and code that hides network lag.
 
-> **Status:** steps 1 and 2 done. Unity clients join the server, see each
+> **Status:** steps 1 to 3 done. Unity clients join the server, see each
 > other move smoothly, and stay playable on a laggy, lossy connection. Your
 > own player responds instantly thanks to client-side prediction, and you can
 > shoot each other, with hits judged by what the shooter saw (lag
-> compensation). Step 3 is under way: players log in through a web service,
-> play timed matches, and every result is stored. A matchmaker groups players
-> who search at the same time and sends them to a free game server, and Elo
-> ratings rank everyone on a leaderboard, shown on a React stats site.
-> Next: wrapping up step 3.
+> compensation). Players log in through a web service, a matchmaker groups
+> players of similar skill and sends them to a free game server, and every
+> timed match updates Elo ratings, shown on a React stats site. Measured
+> with 10,000 players and 50,000 matches ([Measurements](#measurements-step-3)).
+> Next: step 4, Docker, PostgreSQL, deployment and a load test.
 
 ![Two players in the arena; your own player has a white ring](docs/two-clients.png)
+
+## The pieces
+
+```mermaid
+flowchart LR
+    subgraph players["Players"]
+        unity["Unity game<br/>(Arena.Client DLL)"]
+        browser["Stats site<br/>(React)"]
+    end
+    subgraph servers["Game servers (one per match)"]
+        gs["Arena.Server<br/>30 ticks/s, decides everything"]
+    end
+    api["Web service (Arena.Api)<br/>accounts · matchmaker · ratings"]
+    db[("SQLite<br/>(PostgreSQL in step 4)")]
+
+    unity -->|"log in, find match (HTTP)"| api
+    unity <-->|"keys held, world updates (UDP, 30/s)"| gs
+    gs -->|"check in every 2 s, report results<br/>(server key)"| api
+    api -->|"who to let in"| gs
+    browser -->|"read only (GET, CORS)"| api
+    api --- db
+```
+
+1. **Log in.** The game sends a username and password to the web service
+   and gets back a signed token.
+2. **Find a match.** The matchmaker groups players with close ratings,
+   picks an empty game server, and holds their seats there.
+3. **Play.** The game connects straight to that game server over UDP. The
+   server checks the token, runs the match, and lets nobody else in.
+4. **Results.** At the end, the server reports kills, deaths and who left.
+   The web service stores them and updates everyone's rating in one save.
+5. **Watch.** The stats site reads the leaderboard, players, matches and
+   live servers from the web service.
+
+The game server and web service never share a database or memory. They
+talk only over HTTP, so each can be restarted, or run on another machine,
+on its own.
 
 ## How it works
 
@@ -416,6 +453,71 @@ or changes anything.
   page with data, no data and errors; moving between pages; refreshing on a
   timer; and the router and formatting on their own.
 
+## Measurements (step 3)
+
+Measured with [`Arena.Bench`](src/Arena.Bench/Program.cs) against the web
+service in Release mode, on one Windows laptop, with the tool on the same
+machine. The database holds **10,000 players and 50,000 rated matches**,
+made by the tool's `seed` command in 19 s: better players tend to place
+higher, so ratings spread out as in real play.
+
+| What | Speed | Time per request (median / p99) |
+|---|---|---|
+| A player's page (`/accounts/{name}`) | 14,200/s | 0.5 / 1.2 ms |
+| A player's match history | 14,900/s | 0.5 / 1.1 ms |
+| One match (`/matches/{id}`) | 17,400/s | 0.4 / 1.0 ms |
+| Recent matches, 20 of them (`/matches`) | 4,800/s | 1.7 / 2.6 ms |
+| Leaderboard, top 20 | 640/s | 12.3 / 13.9 ms |
+| Game servers (`/servers`, in memory) | 116,000/s | 0.1 / 0.2 ms |
+| Store and rate a 4-player match, 1 sender | 510/s | 1.5 / 13.1 ms |
+| Same, 8 senders | 660/s | 9.6 / 30.1 ms |
+| Same, 32 senders | 660/s | 49.2 / 65.7 ms |
+
+Reads used 8 requests at a time for 8 seconds.
+
+**What the numbers say:**
+
+- **A slow page found and fixed.** Before this, recent matches took
+  **4.7 seconds** and one match took 145 ms. EF Core turned "a match with
+  its players and their accounts" (`Include`) into a join on a subquery.
+  SQLite couldn't narrow that subquery to the one match, so it joined all
+  200,000 player lines with their accounts, then kept 4. It also read
+  every player's password hash, which no page shows. Two plain queries that
+  read only what's shown brought them to 1.7 ms and 0.4 ms. Storing a match
+  used the same loader, so it got faster too.
+- **Storing matches is capped by design.** Ratings must be read and written
+  back one match at a time, or two matches at once could lose a change
+  (see [Ratings](#ratings-and-leaderboard)). So past one sender, more
+  senders only make the queue longer, and the speed stays at about 660 a
+  second. A match lasts minutes, so that is still more than one web service
+  will see. In step 4, PostgreSQL can lock only the players involved
+  instead.
+- **The leaderboard is the slowest read, and that's fine.** It sums kills
+  and deaths for the top players on every request, using the indexes, in
+  3 ms of database time. The site refreshes it every 15 seconds, so 640 a
+  second covers about 9,600 people watching at once. If that ever isn't
+  enough, the fix is to keep the totals on each account.
+
+**Matchmaking**: from "Find match" to "matched", 4 players searching at
+once, 20 rounds with a real game server:
+
+| Players' ratings | Rounds | Wait |
+|---|---|---|
+| Close (up to 133 apart) | 9 | 0.3–1.6 s, median 1.2 s |
+| Far apart (152–311 apart) | 11 | 0.5–5.3 s, median 1.7 s |
+
+The wait has three parts:
+
+- up to 0.25 s for the matchmaker's next pass;
+- up to 2 s for the game server's next check-in to confirm the seats, since
+  nobody is sent to a seat that isn't confirmed;
+- for players far apart, extra time until the rating range has grown wide
+  enough to put them together (100 points from the longest-waiting player,
+  plus 25 for each second).
+
+The second part could shrink if the web service could tell game servers
+right away instead of waiting for their check-in.
+
 ## Network protocol
 
 UDP via [LiteNetLib](https://github.com/RevenantX/LiteNetLib). Messages are
@@ -453,9 +555,10 @@ doesn't join within 5 seconds. It listens only on this PC unless started with
 | `client/ArenaClient` | Unity 6.3 project. Only reads keys and the mouse, and draws players, health bars and shot lines where the server says |
 | `src/Arena.Server` | Console app that runs the game. `GameServer` holds the logic; `LiteNetTransport` is the only part that touches the network |
 | `src/Arena.LagProxy` | Tool that adds ping, jitter and packet loss between clients and the server |
+| `src/Arena.Bench` | Measuring tool for the web service: fills a test database, then times pages, match reports and matchmaking |
 | `src/Arena.Api` | Web service (ASP.NET Core, EF Core, SQLite): accounts, match results, matchmaking, ratings and the leaderboard |
 | `site` | Stats website (React, TypeScript, Vite): leaderboard, players, matches and live game servers. 25 tests (Vitest, React Testing Library) |
-| `tests/Arena.Tests` | 364 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy, and the web service running in memory with its own database. Real-network tests run one at a time so their timings stay accurate |
+| `tests/Arena.Tests` | 365 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy, and the web service running in memory with its own database. Real-network tests run one at a time so their timings stay accurate |
 
 ## Run it
 
@@ -519,6 +622,26 @@ npm install
 npm run dev        # then open http://localhost:5173
 ```
 
+**Measure it.** Make a test database, start the web service on it in
+Release mode, then measure (keys as in [the matchmaking steps](#run-it),
+set in every terminal):
+
+```powershell
+dotnet run -c Release --project src/Arena.Bench -- seed --db bench.db --players 10000 --matches 50000
+$env:ConnectionStrings__Arena = "Data Source=$PWD\bench.db"
+dotnet run -c Release --project src/Arena.Api
+```
+
+```powershell
+dotnet run -c Release --project src/Arena.Bench -- read --api http://localhost:5080 --path /leaderboard
+dotnet run -c Release --project src/Arena.Bench -- reports --api http://localhost:5080 --players 10000 --concurrency 8
+dotnet run -c Release --project src/Arena.Bench -- matchmaking --api http://localhost:5080 --players 10000 --rounds 20
+```
+
+`matchmaking` needs a game server started with `--matchmaking`. The test
+players can't log in, so `reports` and `matchmaking` make their tokens with
+the shared keys, as the web service would.
+
 **Play it.** `dotnet build` also copies the client libraries into the Unity
 project, so build once before opening it.
 
@@ -546,11 +669,12 @@ testing without a keyboard. Each copy logs a smoothness report every second.
 - [x] Disconnects and testing with fake lag
 - [x] Step 2a: client-side prediction and server reconciliation
 - [x] Step 2b: combat (shooting, health, lag-compensated hits)
-- [ ] Step 3: accounts, matchmaking and leaderboard
+- [x] Step 3: accounts, matchmaking and leaderboard
   - [x] Part 1: accounts web service (sign-up, log-in, signed tokens)
   - [x] Part 2: game server checks tokens; log-in screen in Unity
   - [x] Part 3: timed matches, results reported to the web service
   - [x] Part 4: matchmaking queue
   - [x] Part 5: skill ratings and leaderboard
   - [x] Part 6: React stats website
+  - [x] Part 7: architecture diagram and measurements
 - [ ] Step 4: deploy and load test

@@ -2,6 +2,10 @@ using System.Net;
 using System.Net.Http.Json;
 using Arena.Api;
 using Arena.Server;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Arena.Tests;
 
@@ -276,5 +280,85 @@ public class MatchReporterTests : IDisposable
             await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
             return new HttpResponseMessage(HttpStatusCode.OK);
         }
+    }
+}
+
+/// <summary>The SQL that match pages send to the database.</summary>
+[Collection(RealNetworkCollection.Name)] // Starts the web service; see ApiTests.
+public class MatchQueryTests : IDisposable
+{
+    /// <summary>Keeps the text of every SQL command the web service runs.</summary>
+    private sealed class SqlRecorder : ILoggerProvider, ILogger
+    {
+        public readonly List<string> Commands = [];
+
+        public ILogger CreateLogger(string category) =>
+            category == "Microsoft.EntityFrameworkCore.Database.Command" ? this : NullLogger.Instance;
+
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? exception, Func<TState, Exception?, string> format)
+        {
+            lock (Commands) Commands.Add(format(state, exception));
+        }
+
+        public bool IsEnabled(LogLevel level) => true;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public void Dispose() { }
+    }
+
+    private readonly SqlRecorder _sql = new();
+    private readonly ApiFactory _api = new(extraSettings: new()
+    {
+        ["Logging:LogLevel:Microsoft.EntityFrameworkCore.Database.Command"] = "Information",
+    });
+    private readonly WebApplicationFactory<Program> _logged;
+
+    public MatchQueryTests() =>
+        _logged = _api.WithWebHostBuilder(b => b.ConfigureLogging(l => l.AddProvider(_sql)));
+
+    public void Dispose()
+    {
+        _logged.Dispose();
+        _api.Dispose();
+    }
+
+    [Fact]
+    public async Task MatchPages_NeverReadPasswordHashes()
+    {
+        var http = _logged.CreateClient();
+        var server = _logged.CreateClient();
+        server.DefaultRequestHeaders.Add(MatchEndpoints.ServerKeyHeader, ApiFactory.TestServerKey);
+
+        var ids = new List<int>();
+        foreach (var name in new[] { "Ann", "Bob", "Cat" })
+        {
+            var made = await http.PostAsJsonAsync("/accounts", new { username = name, password = "a long password" });
+            ids.Add((await made.Content.ReadFromJsonAsync<AccountView>())!.Id);
+        }
+        var start = DateTimeOffset.UtcNow.AddMinutes(-3);
+        var matchIds = new List<Guid>();
+        for (int i = 0; i < 3; i++)
+        {
+            var id = Guid.NewGuid();
+            matchIds.Add(id);
+            var report = new { id, startedAt = start.AddSeconds(i), endedAt = start.AddMinutes(3).AddSeconds(i), guestCount = 0,
+                players = ids.Select((a, place) => new { accountId = a, kills = 5 - place, deaths = place, leftEarly = false }) };
+            (await server.PostAsJsonAsync("/matches", report)).EnsureSuccessStatusCode();
+        }
+
+        lock (_sql.Commands) _sql.Commands.Clear();
+        var one = await http.GetFromJsonAsync<MatchView>($"/matches/{matchIds[0]}");
+        var recent = await http.GetFromJsonAsync<List<MatchView>>("/matches");
+
+        // Still the right answers: best first, newest first.
+        Assert.Equal(["Ann", "Bob", "Cat"], one!.Players.Select(p => p.Username));
+        Assert.Equal(matchIds.AsEnumerable().Reverse(), recent!.Select(m => m.Id));
+        Assert.All(recent!, m => Assert.Equal(3, m.Players.Count));
+
+        // And only what the pages show is read. (Loading players with
+        // Include read whole accounts, and was 360 times slower; see README.)
+        string[] commands;
+        lock (_sql.Commands) commands = _sql.Commands.ToArray();
+        Assert.NotEmpty(commands);
+        Assert.DoesNotContain(commands, c => c.Contains("PasswordHash"));
     }
 }
