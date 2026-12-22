@@ -23,6 +23,9 @@ done
 echo "$servers"
 [[ $servers == *Arena-1* && $servers == *Arena-2* ]]
 
+echo "== bots play real matches: sign up, get matched, shoot each other, results stored"
+dotnet run -c Release --project src/Arena.LoadTest -- online --api $api --players 8
+
 echo "== the matchmaker sends the players to a game server, which holds their seats"
 dotnet run -c Release --project src/Arena.Bench -- matchmaking --api $api --players 4 --rounds 1
 

@@ -4,6 +4,7 @@
     <Project Path="src/Arena.Bench/Arena.Bench.csproj" />
     <Project Path="src/Arena.Client/Arena.Client.csproj" />
     <Project Path="src/Arena.LagProxy/Arena.LagProxy.csproj" />
+    <Project Path="src/Arena.LoadTest/Arena.LoadTest.csproj" />
     <Project Path="src/Arena.Server/Arena.Server.csproj" />
     <Project Path="src/Arena.Shared/Arena.Shared.csproj" />
   </Folder>

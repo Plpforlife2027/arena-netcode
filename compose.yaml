@@ -35,7 +35,7 @@ services:
 
   arena-1: &game-server
     build: { context: ., target: server }
-    command: ["9050", "--public", "--api", "http://api:8080", "--matchmaking", "--name", "Arena-1", "--address", "${ARENA_ADDRESS:-127.0.0.1}"]
+    command: ["9050", "--public", "--api", "http://api:8080", "--matchmaking", "--name", "Arena-1", "--match-seconds", "${ARENA_MATCH_SECONDS:-180}", "--address", "${ARENA_ADDRESS:-127.0.0.1}"]
     environment:
       ARENA_TOKEN_KEY: ${ARENA_TOKEN_KEY}
       ARENA_SERVER_KEY: ${ARENA_SERVER_KEY}
@@ -47,7 +47,7 @@ services:
 
   arena-2:
     <<: *game-server
-    command: ["9051", "--public", "--api", "http://api:8080", "--matchmaking", "--name", "Arena-2", "--address", "${ARENA_ADDRESS:-127.0.0.1}"]
+    command: ["9051", "--public", "--api", "http://api:8080", "--matchmaking", "--name", "Arena-2", "--match-seconds", "${ARENA_MATCH_SECONDS:-180}", "--address", "${ARENA_ADDRESS:-127.0.0.1}"]
     ports:
       - "${ARENA_BIND:-127.0.0.1}:9051:9051/udp"
 

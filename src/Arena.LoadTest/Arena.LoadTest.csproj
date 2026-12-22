@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Arena.Server is referenced so its program lands next to this one, ready to start. -->
+  <ItemGroup>
+    <ProjectReference Include="..\Arena.Client\Arena.Client.csproj" />
+    <ProjectReference Include="..\Arena.Server\Arena.Server.csproj" />
+    <ProjectReference Include="..\Arena.Shared\Arena.Shared.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+</Project>

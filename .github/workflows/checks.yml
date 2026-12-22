@@ -73,6 +73,7 @@ jobs:
             echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"
             echo "ARENA_TOKEN_KEY=$(openssl rand -base64 32)"
             echo "ARENA_SERVER_KEY=$(openssl rand -base64 32)"
+            echo "ARENA_MATCH_SECONDS=30"
           } > .env
       - run: docker compose build
       - run: docker compose up --detach --wait --wait-timeout 120

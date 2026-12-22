@@ -15,8 +15,9 @@ send input, and code that hides network lag.
 > timed match updates Elo ratings, shown on a React stats site. Measured
 > with 10,000 players and 50,000 matches ([Measurements](#measurements)).
 > Step 4 is under way: the data is in PostgreSQL, and everything but the
-> Unity game runs in Docker, tested on GitHub at every push. Next: a load test,
-> and putting it online.
+> Unity game runs in Docker, tested on GitHub at every push. A
+> [load test](#load-test) with bot players found how many matches a machine
+> can hold, and two bugs. Next: putting it online.
 
 ![Two players in the arena; your own player has a white ring](docs/two-clients.png)
 
@@ -465,7 +466,7 @@ or changes anything.
 ## Measurements
 
 Measured with [`Arena.Bench`](src/Arena.Bench/Program.cs) against the web
-service in Release mode, on one Windows laptop, with the tool on the same
+service in Release mode, on one Windows PC, with the tool on the same
 machine. The database holds **10,000 players and 50,000 rated matches**,
 made by the tool's `seed` command in 17 s: better players tend to place
 higher, so ratings spread out as in real play.
@@ -529,6 +530,63 @@ The wait has three parts:
 The second part could shrink if the web service could tell game servers
 right away instead of waiting for their check-in.
 
+## Load test
+
+[`Arena.LoadTest`](src/Arena.LoadTest/Program.cs) runs bot players. They have
+no screen, but use the same client code as the Unity game: they predict,
+interpolate, run around and shoot at the nearest player. The test starts many
+game servers, one per match as in real use, puts 4 bots in each, and measures
+what the unluckiest player notices.
+
+A step passes if every match runs at full speed (at least 29.4 of 30 ticks a
+second) and no player waits over 100 ms for more than 1% of their updates.
+100 ms is how far in the past other players are drawn, so a longer gap can
+show as a stutter.
+
+The game servers got **one logical processor**, and the bots the others. On my
+Windows PC (Ryzen 7 7800X3D):
+
+| Matches | Players | Slowest match | Update gap, median / p99 | Servers' processor | Keeps up |
+|---|---|---|---|---|---|
+| 100 | 400 | 29.9 ticks/s | 30 / 69 ms | 52% | yes |
+| 150 | 600 | 29.8 ticks/s | 32 / 75 ms | 81% | yes |
+| 175 | 700 | 29.8 ticks/s | 34 / 93 ms | 90% | yes |
+| 200 | 800 | 29.7 ticks/s | 32 / 125 ms | 85% | **no** |
+
+On GitHub's Linux machines, which are closer to a rented server:
+
+| Matches | Players | Slowest match | Update gap, median / p99 | Servers' processor | Keeps up |
+|---|---|---|---|---|---|
+| 40 | 160 | 29.9 ticks/s | 28 / 46 ms | 58% | yes |
+| 50 | 200 | 29.9 ticks/s | 28 / 48 ms | 100% | yes |
+| 75 | 300 | 29.9 ticks/s | 28 / 48 ms | 100% | yes, with nothing to spare |
+
+GitHub hands out different processors, so those rows aren't from the same
+machine; another one was already 96% busy at 40 matches. About **40 matches
+(160 players) per rented processor** is a sensible plan. Memory can run out
+first: a match takes about 65 MB on Linux and 37 MB on Windows, so 40 need
+2.6 GB. Running several matches in one program would share most of that.
+
+Each step ran for 10 to 15 seconds, over the machine's own network. Real
+players also need internet bandwidth, which this doesn't measure.
+
+**What it found:**
+
+- **A slow log could freeze a match.** The server printed its log from the game
+  loop. When whatever reads the output fell behind, printing waited, and the
+  match with it, for up to 14 seconds. Selecting text in a Windows console
+  does the same. Now [a separate thread](src/Arena.Server/ServerLog.cs)
+  prints, and the game never waits for it.
+- **About 1 join in 250 to 600 failed on a busy machine.** LiteNetLib tells a
+  player they're accepted just before it adds them to its list. If the server
+  pauses right there, the player's first packets get the answer "I don't know
+  you". The client now tries again, and a test forces this to happen every time.
+- **Three mistakes in the test itself.** At first it measured speed only up to
+  the last update, so a frozen match looked fine. Then it measured .NET
+  compiling the servers' code in their first 20 seconds, instead of the game.
+  And on Linux, it restricted only one thread of each server to the processor.
+  Numbers that didn't fit together gave all three away.
+
 ## Docker and automatic checks
 
 [`compose.yaml`](compose.yaml) starts five containers: PostgreSQL, the web
@@ -551,9 +609,9 @@ On every push, [GitHub Actions](.github/workflows/checks.yml) runs three jobs:
 1. All C# tests, on Linux, against a real PostgreSQL.
 2. The stats site's lint, tests and build.
 3. The Docker images: it builds them, starts everything, and
-   [uses it](.github/smoke-test.sh). Four players sign up, the matchmaker sends
-   them to a game server, and results are stored. Then every container is
-   replaced, and the data must still be there.
+   [uses it](.github/smoke-test.sh). Eight bots sign up, find a match, play it
+   to the end on the two game servers, and check that their results are stored.
+   Then every container is replaced, and the data must still be there.
 
 ## Network protocol
 
@@ -592,12 +650,13 @@ doesn't join within 5 seconds. It listens only on this PC unless started with
 | `client/ArenaClient` | Unity 6.3 project. Only reads keys and the mouse, and draws players, health bars and shot lines where the server says |
 | `src/Arena.Server` | Console app that runs the game. `GameServer` holds the logic; `LiteNetTransport` is the only part that touches the network |
 | `src/Arena.LagProxy` | Tool that adds ping, jitter and packet loss between clients and the server |
+| `src/Arena.LoadTest` | Bot players: finds how many matches a machine can run, and plays real matches through the web service |
 | `src/Arena.Bench` | Measuring tool for the web service: fills a test database, then times pages, match reports and matchmaking |
 | `src/Arena.Api` | Web service (ASP.NET Core, EF Core, PostgreSQL): accounts, match results, matchmaking, ratings and the leaderboard |
 | `compose.yaml`, `Dockerfile`, `site/Dockerfile` | Everything but the Unity game, in Docker |
 | `.github` | The checks GitHub runs on every push |
 | `site` | Stats website (React, TypeScript, Vite): leaderboard, players, matches and live game servers. 25 tests (Vitest, React Testing Library) |
-| `tests/Arena.Tests` | 369 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy, and the web service running in memory, where every test gets its own real PostgreSQL database. Real-network tests run one at a time so their timings stay accurate |
+| `tests/Arena.Tests` | 374 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy, and the web service running in memory, where every test gets its own real PostgreSQL database. Real-network tests run one at a time so their timings stay accurate |
 
 ## Run it
 
@@ -723,6 +782,19 @@ dotnet run -c Release --project src/Arena.Bench -- reports --api http://localhos
 dotnet run -c Release --project src/Arena.Bench -- matchmaking --api http://localhost:5080 --players 10000 --rounds 20
 ```
 
+To repeat the load test, with the game servers on one logical processor (each step
+takes about 40 seconds, and 37 to 65 MB of memory per match):
+
+```
+dotnet run -c Release --project src/Arena.LoadTest -- limit --matches 50,100,150 --processors 1
+```
+
+Or let bots play real matches on a running game, such as the Docker one:
+
+```
+dotnet run -c Release --project src/Arena.LoadTest -- online --api http://localhost:5080 --timeout 240
+```
+
 `matchmaking` needs a game server started with `--matchmaking`. The test
 players can't log in, so `reports` and `matchmaking` make their tokens with
 the shared keys, as the web service would.
@@ -765,5 +837,5 @@ testing without a keyboard. Each copy logs a smoothness report every second.
 - [ ] Step 4: deploy and load test
   - [x] PostgreSQL with migrations and row locks
   - [x] Docker images, built and tested by GitHub Actions
-  - [ ] Load test with bot players
+  - [x] Load test with bot players
   - [ ] Online
