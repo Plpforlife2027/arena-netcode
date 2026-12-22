@@ -36,7 +36,20 @@ public static class TestDatabase
     public static void Drop(string name)
     {
         NpgsqlConnection.ClearPool(new NpgsqlConnection(ConnectionString(name)));
-        Execute($"DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)");
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                Execute($"DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)");
+                return;
+            }
+            // PostgreSQL's own cleanup (autovacuum) can be in there for a moment,
+            // and only an administrator may stop that. Wait for it to finish.
+            catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.InsufficientPrivilege && attempt < 50)
+            {
+                Thread.Sleep(100);
+            }
+        }
     }
 
     private static string MakeTemplate()
