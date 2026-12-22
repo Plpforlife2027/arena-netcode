@@ -6,7 +6,7 @@ A small online multiplayer arena game, built to learn and show how real-time
 game networking works: a server that decides what happens, clients that only
 send input, and code that hides network lag.
 
-> **Status:** steps 1 to 3 done. Unity clients join the server, see each
+> **Status:** finished. Unity clients join the server, see each
 > other move smoothly, and stay playable on a laggy, lossy connection. Your
 > own player responds instantly thanks to client-side prediction, and you can
 > shoot each other, with hits judged by what the shooter saw (lag
@@ -14,10 +14,10 @@ send input, and code that hides network lag.
 > players of similar skill and sends them to a free game server, and every
 > timed match updates Elo ratings, shown on a React stats site. Measured
 > with 10,000 players and 50,000 matches ([Measurements](#measurements)).
-> Step 4 is under way: the data is in PostgreSQL, and everything but the
+> The data is in PostgreSQL, and everything but the
 > Unity game runs in Docker, tested on GitHub at every push. A
 > [load test](#load-test) with bot players found how many matches a machine
-> can hold, and two bugs. Next: putting it online.
+> can hold, and two bugs. It runs on your own PC; there is no public server.
 
 ![Two players in the arena; your own player has a white ring](docs/two-clients.png)
 
@@ -617,7 +617,7 @@ On every push, [GitHub Actions](.github/workflows/checks.yml) runs four jobs:
 ## Online setup
 
 [`compose.online.yaml`](compose.online.yaml) turns the same containers into a
-server for the internet. It isn't live yet, but GitHub starts it at every push
+server for the internet. I don't host it, but GitHub starts it at every push
 and [checks it from outside](.github/online-test.sh).
 
 - **HTTPS for passwords.** [Caddy](Caddyfile) stands in front of the web
@@ -872,9 +872,8 @@ testing without a keyboard. Each copy logs a smoothness report every second.
   - [x] Part 5: skill ratings and leaderboard
   - [x] Part 6: React stats website
   - [x] Part 7: architecture diagram and measurements
-- [ ] Step 4: deploy and load test
+- [x] Step 4: Docker, automatic checks and load test
   - [x] PostgreSQL with migrations and row locks
   - [x] Docker images, built and tested by GitHub Actions
   - [x] Load test with bot players
   - [x] Online setup: HTTPS proxy, limits, tested on GitHub
-  - [ ] Online
