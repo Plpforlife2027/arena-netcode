@@ -89,7 +89,9 @@ using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, signal
     stop.Cancel();
 });
 
-void Log(string message) => Console.WriteLine($"{DateTime.Now:HH:mm:ss} {message}");
+// On its own thread: printing can block, and the game must not wait for it.
+using var log = new ServerLog(Console.Out);
+void Log(string message) => log.Write(message);
 
 var world = new World();
 using var transport = new LiteNetTransport();
