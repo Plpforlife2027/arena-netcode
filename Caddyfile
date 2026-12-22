@@ -1,0 +1,35 @@
+# The only door to the web part of the game when it's online. Caddy gets an
+# HTTPS certificate for the domain by itself, renews it, and sends plain
+# http:// visitors to https://.
+{$ARENA_DOMAIN} {
+	encode
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		# The stats site uses only its own files and /api.
+		Content-Security-Policy "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+	}
+
+	# The web service, under /api.
+	handle_path /api/* {
+		# Only our game servers send these, from inside. They need a secret key
+		# as well, but nobody outside has any business here.
+		@internal {
+			method POST
+			path /matches /matches/* /servers /servers/*
+		}
+		respond @internal 404
+
+		request_body {
+			max_size 64KB
+		}
+		reverse_proxy api:8080
+	}
+
+	# Everything else is the stats site.
+	handle {
+		reverse_proxy site:8080
+	}
+}

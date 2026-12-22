@@ -82,3 +82,28 @@ jobs:
       - name: Logs, if something failed
         if: failure()
         run: docker compose ps --all; docker compose logs
+
+  online:
+    name: Online setup, with HTTPS
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Make secrets for this run
+        run: |
+          {
+            echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)"
+            echo "ARENA_TOKEN_KEY=$(openssl rand -base64 32)"
+            echo "ARENA_SERVER_KEY=$(openssl rand -base64 32)"
+            echo "ARENA_MATCH_SECONDS=30"
+            echo "ARENA_DOMAIN=localhost"
+            echo "ARENA_ADDRESS=127.0.0.1"
+          } > .env
+      - name: Start it and use it from outside
+        run: bash .github/online-test.sh
+      - name: Logs, if something failed
+        if: failure()
+        run: docker compose -f compose.yaml -f compose.online.yaml ps --all; docker compose -f compose.yaml -f compose.online.yaml logs

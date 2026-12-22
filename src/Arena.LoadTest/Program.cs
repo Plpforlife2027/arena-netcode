@@ -175,7 +175,7 @@ static (Process Server, Task Listening) StartServer(int port)
 
 static async Task<int> PlayOnline(Options o)
 {
-    using var http = new HttpClient { BaseAddress = new Uri(o.Text("api")) };
+    using var http = new HttpClient { BaseAddress = new Uri(o.Text("api").TrimEnd('/') + "/") };
     int players = o.Number("players", 8);
     int timeout = o.Number("timeout", 90);
     string run = Guid.NewGuid().ToString("N")[..6];
@@ -187,8 +187,8 @@ static async Task<int> PlayOnline(Options o)
         {
             // Made-up accounts, with a password nobody needs to know.
             var login = new { username = $"bot_{run}_{i}", password = Guid.NewGuid().ToString("N") };
-            (await http.PostAsJsonAsync("/accounts", login)).EnsureSuccessStatusCode();
-            var session = await (await http.PostAsJsonAsync("/sessions", login)).EnsureSuccessStatusCode().Content.ReadFromJsonAsync<Session>();
+            (await http.PostAsJsonAsync("accounts", login)).EnsureSuccessStatusCode();
+            var session = await (await http.PostAsJsonAsync("sessions", login)).EnsureSuccessStatusCode().Content.ReadFromJsonAsync<Session>();
             seats.Add((login.username, session!.Token));
             bots.Add(new Bot(seed: i));
         }
@@ -196,7 +196,7 @@ static async Task<int> PlayOnline(Options o)
 
         async Task<Ticket> Queue(HttpMethod method, string token)
         {
-            using var request = new HttpRequestMessage(method, "/queue");
+            using var request = new HttpRequestMessage(method, "queue");
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             using var response = await http.SendAsync(request);
             return (await response.EnsureSuccessStatusCode().Content.ReadFromJsonAsync<Ticket>())!;
@@ -236,7 +236,7 @@ static async Task<int> PlayOnline(Options o)
         foreach (var (name, _) in seats)
         {
             var clock = Stopwatch.StartNew();
-            while ((await http.GetFromJsonAsync<Profile>($"/accounts/{name}"))!.MatchesPlayed != 1)
+            while ((await http.GetFromJsonAsync<Profile>($"accounts/{name}"))!.MatchesPlayed != 1)
             {
                 if (clock.Elapsed > TimeSpan.FromSeconds(10))
                     throw new LoadTestException($"{name}'s match wasn't stored.");

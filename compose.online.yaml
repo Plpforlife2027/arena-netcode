@@ -1,0 +1,83 @@
+# What changes when the game runs on a server on the internet:
+#   docker compose -f compose.yaml -f compose.online.yaml up --build --detach
+# Needs ARENA_DOMAIN in .env. Open to the world: 80 and 443 (web), and
+# 9050-9051/udp (game). Everything else is reachable only from inside.
+#
+# The memory limits add up to about 750 MB, to fit a server with 1 GB. .NET
+# sees its limit and cleans up memory in time to stay under it.
+
+x-every-service: &every-service
+  # Docker keeps logs forever by default, until the disk is full.
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+  # A program that gets broken into can't gain more rights.
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  proxy:
+    <<: *every-service
+    image: caddy:2-alpine
+    environment:
+      ARENA_DOMAIN: ${ARENA_DOMAIN:?set it in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp" # HTTP/3
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - proxy-data:/data # Certificates. Keep them: only a few new ones are allowed per week.
+    networks:
+      default: { ipv4_address: 172.30.0.2 }
+    depends_on:
+      api: { condition: service_healthy }
+    mem_limit: 64m
+    restart: unless-stopped
+
+  db:
+    <<: *every-service
+    command: ["postgres", "-c", "shared_buffers=48MB", "-c", "max_connections=40"]
+    mem_limit: 192m
+
+  api:
+    <<: *every-service
+    environment:
+      ConnectionStrings__Arena: Host=db;Database=arena;Username=arena;Password=${POSTGRES_PASSWORD};Maximum Pool Size=20
+      Proxy__Address: 172.30.0.2
+      DOTNET_gcServer: "0" # Uses less memory; the other mode is for big machines.
+    ports: !reset []
+    cap_drop: [ALL]
+    mem_limit: 224m
+
+  arena-1: &game-server
+    <<: *every-service
+    ports: !override
+      - "9050:9050/udp"
+    cap_drop: [ALL]
+    mem_limit: 112m
+
+  arena-2:
+    <<: *game-server
+    ports: !override
+      - "9051:9051/udp"
+
+  site:
+    <<: *every-service
+    build:
+      args:
+        VITE_API_URL: /api # Same address as the site itself.
+    ports: !reset []
+    cap_drop: [ALL]
+    mem_limit: 32m
+
+networks:
+  default:
+    ipam:
+      config:
+        # Fixed, so the web service knows which address the proxy has. The
+        # other containers get theirs from ip_range, never the proxy's.
+        - subnet: 172.30.0.0/24
+          ip_range: 172.30.0.128/25
+
+volumes:
+  proxy-data:

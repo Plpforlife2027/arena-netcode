@@ -604,7 +604,7 @@ service, two game servers and the stats site.
   used to handle only Ctrl+C, so it would have been cut off with match results
   still waiting to be sent. Now it finishes sending them first.
 
-On every push, [GitHub Actions](.github/workflows/checks.yml) runs three jobs:
+On every push, [GitHub Actions](.github/workflows/checks.yml) runs four jobs:
 
 1. All C# tests, on Linux, against a real PostgreSQL.
 2. The stats site's lint, tests and build.
@@ -612,6 +612,35 @@ On every push, [GitHub Actions](.github/workflows/checks.yml) runs three jobs:
    [uses it](.github/smoke-test.sh). Eight bots sign up, find a match, play it
    to the end on the two game servers, and check that their results are stored.
    Then every container is replaced, and the data must still be there.
+4. The [online setup](#online-setup), used from outside through HTTPS.
+
+## Online setup
+
+[`compose.online.yaml`](compose.online.yaml) turns the same containers into a
+server for the internet. It isn't live yet, but GitHub starts it at every push
+and [checks it from outside](.github/online-test.sh).
+
+- **HTTPS for passwords.** [Caddy](Caddyfile) stands in front of the web
+  service and the stats site. It gets and renews the certificate by itself,
+  and sends `http://` visitors to `https://`. Both share one address, with the
+  web service under `/api`.
+- **A fair rate limit.** Behind a proxy, all visitors seem to have the proxy's
+  address and would share one limit of 30 log-ins a minute. The proxy passes on
+  each visitor's real address in a header. Anyone can send that header, so the
+  web service believes it only from the proxy. The test claims a new address
+  for each of 40 log-ins and is still stopped, while another visitor gets in.
+- **Little is open.** Only the web ports and the two game ports. Sending match
+  results or posing as a game server is refused at the door, before the secret
+  key is even looked at.
+- **Fits a small server.** After two matches, all six containers used about
+  196 MB together. Limits add up to 736 MB, and old logs are thrown away
+  before they fill the disk.
+
+**Known gap:** the game itself talks over plain UDP, and the log-in token goes
+with it when a player joins. Someone on the same network could read the token
+and play as that player for up to an hour. They can't get the password, which
+only travels over HTTPS. A token that works once, for one seat, would close
+the gap.
 
 ## Network protocol
 
@@ -654,9 +683,10 @@ doesn't join within 5 seconds. It listens only on this PC unless started with
 | `src/Arena.Bench` | Measuring tool for the web service: fills a test database, then times pages, match reports and matchmaking |
 | `src/Arena.Api` | Web service (ASP.NET Core, EF Core, PostgreSQL): accounts, match results, matchmaking, ratings and the leaderboard |
 | `compose.yaml`, `Dockerfile`, `site/Dockerfile` | Everything but the Unity game, in Docker |
+| `compose.online.yaml`, `Caddyfile` | What changes on the internet: HTTPS, fewer open ports, memory and log limits |
 | `.github` | The checks GitHub runs on every push |
 | `site` | Stats website (React, TypeScript, Vite): leaderboard, players, matches and live game servers. 25 tests (Vitest, React Testing Library) |
-| `tests/Arena.Tests` | 374 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy, and the web service running in memory, where every test gets its own real PostgreSQL database. Real-network tests run one at a time so their timings stay accurate |
+| `tests/Arena.Tests` | 377 automated tests (xUnit), including the server and client talking over real UDP through the lag proxy, and the web service running in memory, where every test gets its own real PostgreSQL database. Real-network tests run one at a time so their timings stay accurate |
 
 ## Run it
 
@@ -684,6 +714,14 @@ The stats site is on <http://localhost:5173>. Start the Unity game, log in and
 press **Find match**. `docker compose down` stops everything and keeps the data;
 adding `--volumes` deletes the data too. [`.env.example`](.env.example) shows
 how to let other computers in.
+
+**On a server on the internet**, point a domain at it, add
+`ARENA_DOMAIN=your.domain` to `.env`, and open ports 80 and 443 (TCP) and
+9050–9051 (UDP):
+
+```
+docker compose -f compose.yaml -f compose.online.yaml up --build --detach
+```
 
 **Without Docker:**
 
@@ -838,4 +876,5 @@ testing without a keyboard. Each copy logs a smoothness report every second.
   - [x] PostgreSQL with migrations and row locks
   - [x] Docker images, built and tested by GitHub Actions
   - [x] Load test with bot players
+  - [x] Online setup: HTTPS proxy, limits, tested on GitHub
   - [ ] Online

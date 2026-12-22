@@ -1,7 +1,9 @@
+using System.Net;
 using System.Threading.RateLimiting;
 using Arena.Api;
 using Arena.Api.Data;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -51,8 +53,7 @@ builder.Services.AddCors(cors => cors.AddPolicy("StatsSite", policy =>
 // Errors come back as standard JSON "problem details".
 builder.Services.AddProblemDetails();
 
-// Slows guessing and mass sign-ups from one address. (Behind a proxy every
-// request would share the proxy's address; step 4 deals with that.)
+// Slows guessing and mass sign-ups from one address.
 builder.Services.AddRateLimiter(limiter =>
 {
     limiter.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -74,6 +75,19 @@ app.Services.GetRequiredService<TokenService>();
 // hasn't had yet, and makes the database if there is none. Data is kept.
 using (var scope = app.Services.CreateScope())
     scope.ServiceProvider.GetRequiredService<ArenaDb>().Database.Migrate();
+
+// Online, visitors come through an HTTPS proxy, so every request would seem to
+// come from one address and share one rate limit. The proxy adds the visitor's
+// real address to X-Forwarded-For. Anyone can send that header, so believe it
+// only from the proxy itself (Proxy:Address), and only the entry it added.
+if (app.Configuration["Proxy:Address"] is { Length: > 0 } proxy)
+{
+    var forwarded = new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.XForwardedFor, ForwardLimit = 1 };
+    forwarded.KnownIPNetworks.Clear();
+    forwarded.KnownProxies.Clear();
+    forwarded.KnownProxies.Add(IPAddress.Parse(proxy)); // A wrong setting stops the service here, not silently.
+    app.UseForwardedHeaders(forwarded);
+}
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();
