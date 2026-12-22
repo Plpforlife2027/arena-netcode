@@ -4,6 +4,18 @@
 # Used by GitHub Actions; needs the .NET SDK and a .env file with
 # ARENA_DOMAIN=localhost, for which Caddy makes its own test certificate.
 set -euo pipefail
+
+# If it fails, show the last lines on the run's summary page in GitHub.
+log=$(mktemp)
+exec > >(tee "$log") 2>&1
+explain() {
+  code=$?
+  [[ $code == 0 ]] && return
+  sleep 1 # Let tee write the last lines.
+  echo "::error title=online-test failed (exit $code)::$(tail -n 15 "$log" | tr -d '\r' | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"
+}
+trap explain EXIT
+
 online() { docker compose -f compose.yaml -f compose.online.yaml "$@"; }
 site=https://localhost
 status() { curl -s -o /dev/null -w "%{http_code}" "$@" || true; }
