@@ -27,7 +27,13 @@ namespace Arena.Client
         /// <summary>Must match the server's key, or the connection is refused.</summary>
         public const string ConnectionKey = "arena-netcode";
 
+        /// <summary>Times to try getting in when the server forgets us halfway.</summary>
+        private const int MaxConnectAttempts = 3;
+
         private readonly NetManager _manager;
+        private string _host = string.Empty;
+        private int _port;
+        private int _connectAttempts;
         private readonly Dictionary<int, Vector2> _players = new Dictionary<int, Vector2>();
         private readonly Dictionary<int, Vector2> _smoothed = new Dictionary<int, Vector2>();
         private readonly Dictionary<int, int> _health = new Dictionary<int, int>();
@@ -178,7 +184,15 @@ namespace Arena.Client
 
             _token = token ?? string.Empty;
             Status = ClientStatus.Connecting;
-            _manager.Connect(host, port, ConnectionKey);
+            _host = host;
+            _port = port;
+            ConnectToServer();
+        }
+
+        private void ConnectToServer()
+        {
+            _connectAttempts++;
+            _manager.Connect(_host, _port, ConnectionKey);
         }
 
         /// <summary>Handles network events and sends the held keys at the server's tick rate.</summary>
@@ -319,6 +333,18 @@ namespace Arena.Client
         private void OnDisconnected(NetPeer peer, DisconnectInfo info)
         {
             _server = null;
+
+            // LiteNetLib accepts us a moment before it adds us to its list. If a
+            // busy server pauses right in between, it answers our first packets
+            // with "I don't know you". Nothing is wrong, so just try again.
+            if (info.Reason == LiteNetLib.DisconnectReason.PeerNotFound && LocalPlayerId == null &&
+                _connectAttempts < MaxConnectAttempts)
+            {
+                Status = ClientStatus.Connecting;
+                ConnectToServer();
+                return;
+            }
+
             LocalPlayerId = null;
 
             if (info.AdditionalData.AvailableBytes > 0 &&
