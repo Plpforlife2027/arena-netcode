@@ -1,6 +1,6 @@
 # The whole game: database, web service, two game servers and the stats site.
 #   docker compose up --build
-# Needs a .env file with the secrets; see README, "With Docker".
+# Needs a .env file with the secrets; see docs/running.md, "With Docker".
 name: arena
 
 services:

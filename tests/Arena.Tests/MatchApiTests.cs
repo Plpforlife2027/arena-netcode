@@ -355,7 +355,7 @@ public class MatchQueryTests : IDisposable
         Assert.All(recent!, m => Assert.Equal(3, m.Players.Count));
 
         // And only what the pages show is read. (Loading players with
-        // Include read whole accounts, and was 360 times slower; see README.)
+        // Include read whole accounts, and was 360 times slower; see docs/how-it-works.md.)
         string[] commands;
         lock (_sql.Commands) commands = _sql.Commands.ToArray();
         Assert.NotEmpty(commands);
